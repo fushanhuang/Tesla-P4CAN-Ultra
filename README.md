@@ -1,0 +1,55 @@
+# Tesla-P4CAN-Ultra · huangye 定制版
+
+面向 **微雪 ESP32-P4-WIFI6-DB（ESP32-P4 + ESP32-C5）** 的三路 CAN 特斯拉辅助驾驶固件，中文面板，开发者 **huangye**。
+
+- 仓库：`https://github.com/fushanhuang/Tesla-P4CAN-Ultra`
+- 上游基线：`v3.47.0-Ultra`，基于 `P4can-universal-unlock`（GPL-3.0）深度强化
+- 当前版本：`v3.47.0-Ultra+hy-v15-huangye-zhCN-C5`
+
+## 硬件与接线
+
+主控微雪 ESP32-P4-WIFI6-DB（P4 rev v3.x + ESP32-C5，ESP-Hosted/SDIO，WiFi6 2.4G/5G，三路 TWAI CAN）：
+
+| 线束 X179 | 模块通道 | 角色 | GPIO（TX/RX） |
+|---|---|---|---|
+| 9 / 10 | can0 / TWAI0 | BODY | 20 / 21 |
+| 13 / 14 | can1 / TWAI1 | CHASSIS | 22 / 23 |
+| 2 / 3 | can2 / TWAI2 | PARTY | 26 / 27 |
+
+偶数针脚 = H，奇数针脚 = L。0x331、方向盘扭矩、AP/DAS 状态均在 CHASSIS 通道。
+
+## 已实现功能
+
+- EAP 免重启：`0x331` 缓存帧抢发 + 唤醒边沿重开窗（`eap_anti_restart.h`，面板显示唤醒补发次数）
+- NAG 扭矩免打扰：AP 激活即生效，去掉上游 15 秒启动硬延迟（v12）
+- 后排安全带提醒屏蔽：`0x3C2 mux0` 占用位 CAN 本地注入（v09）
+- 固定 WiFi AP 名：按 P4 efuse MAC 尾两字节生成（如 `P4-CAN-DE46` / `P4-CAN-DE63`，默认密码 `12345678`）
+- 服务模式、TLSSC、NOA、SmartShift、离车泊入、召唤、灯光、氛围灯、中文 CAN 抓包等完整 Ultra 功能
+- Mode H 停车保护、CAN 冷启动恢复与黑匣子诊断
+- 面板「关于」与「固件更新」页直接显示完整版本号、开发者与仓库地址
+
+## 版本交付约定
+
+每次构建同时产出两份文件，文件名均带完整版本号：
+
+- `Tesla-P4CAN-Ultra-v3.47.0-Ultra+hy-vNN-huangye-zhCN-C5.FULLFLASH.merged.bin`
+  32 MB 整片镜像，USB 串口整片刷入（`esptool --chip esp32p4 --port COMx --baud 921600 write-flash 0x0 <file>`）
+- `Tesla-P4CAN-Ultra-v3.47.0-Ultra+hy-vNN-huangye-zhCN-C5.OTA.bin`
+  应用分区镜像，连板子 WiFi 进面板「设置 → 固件更新」上传，**不要传 merged.bin**
+
+刷入后可在三处读到完全一致的完整版本串：启动串口 115200 横幅、面板「关于」页与「固件更新」页、`/api/system/stats?section=system`。
+
+## 编译
+
+默认只编中文 C5 完整固件 + OTA：
+
+```bash
+cd Tesla-P4CAN-Ultra
+bash tools/compile_all.sh
+```
+
+依赖 Arduino CLI + esp32 core（P4 postv3）+ SparkFun esp_hosted / esp_wifi_remote 的 C5 drop-in 库（覆盖到 `esp32p4-libs/3.3.12`），编译脚本会核验 `CONFIG_SLAVE_IDF_TARGET_ESP32C5=y` 防止误用 C6 库。
+
+## 开源许可
+
+基于上游 `P4can-universal-unlock` / `Tesla-P4CAN-Ultra`（GPL-3.0）二次开发，遵循 GPL-3.0。上游说明见 `README.upstream.md` 与 `CHANGELOG.md`。
