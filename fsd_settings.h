@@ -27,6 +27,7 @@ static bool fsdSettingsSave(bool enabled,uint8_t values,bool suspendAp=false) {
 }
 // Explicit S3XY action toggles only the persistent master under the final barrier.
 static bool toggleFsdSettingsFromButton(){
+  if(activeProfileIsYl()) return false;
   if(!canTxBarrierMutex||xSemaphoreTake(canTxBarrierMutex,pdMS_TO_TICKS(100))!=pdTRUE)return false;
   portENTER_CRITICAL(&fsdSettingsMux);
   const bool enabled=!fsdSettingsEnabled,suspend=fsdSettingsSuspendAp;
@@ -54,7 +55,7 @@ static bool fsdSettingsApBlocked() {
 }
 // Caller holds the final TX barrier. Only selected fields are patched.
 static bool fsdSettingsPatch(uint8_t bus, uint8_t *data) {
-  if(bus!=P4_CHASSIS || !(data[7]&0x80u)) return false;
+  if(activeProfileIsYl() || bus!=P4_CHASSIS || !(data[7]&0x80u)) return false;
   const uint8_t mux=data[0]&7u;
   if(mux!=0u) return false;
   portENTER_CRITICAL(&fsdSettingsMux);

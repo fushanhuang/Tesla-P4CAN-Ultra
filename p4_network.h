@@ -41,12 +41,7 @@ static bool p4NetworkBeginWifi() {
   // Do not disconnect(true)/switch WiFi off: that tears down ESP-Hosted.
   if (!WiFi.mode(WIFI_AP)) { p4NetworkPhase = P4_NET_WIFI_FAILED; return false; }
   p4NetworkWifiStarted = true;
-  // v10: hostedGet*Version() used to run here, right after mode(WIFI_AP) and
-  // BEFORE the SSID was written. Each is an SDIO round-trip to the C5 slave;
-  // together they held the AP in the empty-config state long enough for the C5
-  // driver to beacon its default "ESP_<ap-mac>" name. Move both queries below,
-  // after softAP() has written the real SSID, so the default-name window shrinks
-  // to a single softAPConfig+softAP call (microseconds, below one beacon).
+  // v10: 先把真实 SSID 写入，再做 hosted 版本 RPC，避免 C5 默认名 ESP_<mac> 广播窗口。
   return true;
 }
 
@@ -56,12 +51,7 @@ static bool p4NetworkStartAp(const char *ssid, const char *password) {
     p4NetworkPhase = P4_NET_ADDRESS_FAILED;
     return false;
   }
-  // SSID is written here, as early as the Arduino API allows. softAP() internally
-  // calls AP.create()->begin() which enables AP mode (idempotent now) then
-  // esp_wifi_set_config(WIFI_IF_AP) with our SSID. No RPC sits between the mode
-  // switch and this config write -> no time for an ESP_<mac> default beacon.
   if (!WiFi.softAP(ssid, password)) { p4NetworkPhase = P4_NET_AP_FAILED; return false; }
-  // v10: version queries now run only after the SSID is committed.
   hostedGetHostVersion(&p4NetworkHostVersion[0], &p4NetworkHostVersion[1], &p4NetworkHostVersion[2]);
   hostedGetSlaveVersion(&p4NetworkSlaveVersion[0], &p4NetworkSlaveVersion[1], &p4NetworkSlaveVersion[2]);
   p4NetworkPhase = P4_NET_READY;

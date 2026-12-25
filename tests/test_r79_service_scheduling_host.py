@@ -111,7 +111,8 @@ uiAutoLaneChangeObserveAndInjectCanB handlePedalMap334OnCanB handle249OnCanB
 handleDriverWindowLab3C2CanB tsl9InputObserveCanB handle102LaneChangeCancel evaluateAutoBlinker
 handle280 handle390 nagProcessTsl9Twai399 handle921 handleRoadContext238 countryOverrideObserve238CanB
 countryOverrideObserve7ffCanB handle1016 injectDriverAssistControl r79LabObserve3fdMux1
-injectTLSSC p4PublishVehicleDiagnosticContext'''.split()
+injectTLSSC p4PublishVehicleDiagnosticContext eapNrTick sruTick ultraDriveTick ultraWinkTick ultraAwayParkTick
+gearHintDisplayObserveRaw lightingObserve chinaRestoreEcho eapNrObserve331 sruObserve ultraDriveObserve ultraBatteryObserve ultraStrobeObserve ultraHudDragObserve ultraWinkWiperObserve ultraAwayParkObserve ultraInspObserve fsdSettingsObserve fsdSettingsExtra ultraStrobeTick'''.split()
 for name in noops:
     code += f'template<typename... T> void {name}(T...){{}}\n'
 for name in ('activeProfilePedalMapSupported', 'activeProfileTsl9InputSupported',
@@ -300,7 +301,8 @@ bootCaptureObservePartyFrame researchCaptureObserveParty researchCaptureObserve 
 uiAutoLaneChangeObserveAndInjectCanA countryOverrideObserve7ffCanA countryOverrideObserve238CanA
 visionControlObserveBody nagProcessNativeAFrame evaluateAutoBlinker nagProcessTsl9NativeA
 handlePedalMap334OnCanA handle249OnCanA handle3C2OnCanA tsl9InputObserveCanA handle102LaneChangeCancel
-tsl9InputServiceCanA'''.split():
+tsl9InputServiceCanA
+gearHintDisplayObserveRaw lightingObserve chinaRestoreEcho eapNrObserve331 sruObserve ultraDriveObserve ultraBatteryObserve ultraStrobeObserve ultraHudDragObserve ultraWinkWiperObserve ultraAwayParkObserve ultraInspObserve fsdSettingsObserve fsdSettingsExtra ultraStrobeTick'''.split():
     party_code += f'template<typename... T> void {name}(T...){{}}\n'
 for name in ('nagTsl9Body39BSelected','activeProfilePedalMapSupported','activeProfileTsl9InputOnBodyCanA'):
     party_code += f'bool {name}(){{return false;}}\n'

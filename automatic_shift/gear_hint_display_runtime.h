@@ -11,6 +11,7 @@ static gearhint::DisplayHintObserver gearHintPrearmVisionObserver = [] {
   observer.brakeGated = false;
   return observer;
 }();
+static uint32_t gearHintRevision=0;
 static portMUX_TYPE gearHintDisplayMux = portMUX_INITIALIZER_UNLOCKED;
 static gearhintv12::RawObserver gearHintV12RawObserver;
 static gearhintv12live::Observer gearHintV12LiveObserver;
@@ -27,6 +28,15 @@ static inline void gearHintDisplayObserveRaw(uint8_t bus, uint32_t id,
   if (!legacy && !v12 && !shiftTemplate) return;
   const uint32_t now = static_cast<uint32_t>(millis());
   portENTER_CRITICAL(&gearHintDisplayMux);
+  // A byte-identical repeat of an already qualified shift template does not
+  // change the candidate. Other publications, including malformed input,
+  // still invalidate an outstanding decision.
+  bool duplicate=false;
+  if (shiftTemplate && !legacy && !v12 && !extended && !remote && data && dlc<=8) {
+    const auto &last=id==0x229 ? gearShiftTemplateObserver.v12 : gearShiftTemplateObserver.v13V14;
+    duplicate=gearshift::templateReady(last,now) && last.dlc==dlc && memcmp(last.data,data,dlc)==0;
+  }
+  if (!duplicate) __atomic_add_fetch(&gearHintRevision,1u,__ATOMIC_RELEASE);
   if (legacy) {
     gearHintDisplayObserver.observe(bus, id, dlc, extended, remote, data, now);
     gearHintPrearmVisionObserver.observe(bus, id, dlc, extended, remote, data, now);
@@ -40,6 +50,7 @@ static inline void gearHintDisplayObserveRaw(uint8_t bus, uint32_t id,
 static inline void gearHintDisplayInvalidateBus(uint8_t bus) {
   if (bus >= gearhintv12::kBusCount) return;
   portENTER_CRITICAL(&gearHintDisplayMux);
+  __atomic_add_fetch(&gearHintRevision,1u,__ATOMIC_RELEASE);
   if (bus == 1 || bus == 2) {
     gearHintDisplayObserver = {};
     gearHintPrearmVisionObserver = {};

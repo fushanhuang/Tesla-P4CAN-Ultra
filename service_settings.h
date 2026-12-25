@@ -123,15 +123,21 @@ static void chinaRestoreEcho(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *
 
   uint8_t flags=0u;
   uint32_t addOk=0u,addFail=0u;
-  if(enabled){
+  if(enabled && !activeProfileIsYl()){
     if(canTxBarrierMutex&&xSemaphoreTake(canTxBarrierMutex,pdMS_TO_TICKS(2))==pdTRUE){
-      if(!canTxAdministrativeHold&&!canUsbPassive()&&p4CanAllRunning()&&epoch!=0u&&epoch==canTxBarrierState.epoch&&(uint32_t)((uint32_t)millis()-ms)<=100u&&(bus!=p4CanBusB()||twaiNonSummonAdmissionOpen())){
-        CanFrame out;out.bus=bus;out.can_id=id;out.can_dlc=dlc;memcpy(out.data,patched,dlc);
-        const esp_err_t err1=p4CanSendFrame(&out);
-        const esp_err_t err2=p4CanSendFrame(&out);
+      // Only require P4_CHASSIS online (not P4_PARTY/p4CanAllRunning) so P-gear partial
+      // wake on X170 constant power never blocks immediate 0x331 double-echo.
+      if(!canTxAdministrativeHold&&!canUsbPassive()&&p4CanHandles[P4_CHASSIS]&&p4CanOnline[P4_CHASSIS]&&epoch!=0u&&epoch==canTxBarrierState.epoch&&(uint32_t)((uint32_t)millis()-ms)<=100u&&(bus!=p4CanBusB()||twaiNonSummonAdmissionOpen())){
+        twai_message_t out={};
+        out.identifier=id;out.extd=0;out.rtr=0;out.data_length_code=dlc;
+        memcpy(out.data,patched,dlc);
+        const esp_err_t err1=twai_transmit_v2(p4CanHandles[P4_CHASSIS],&out,pdMS_TO_TICKS(1));
+        const esp_err_t err2=twai_transmit_v2(p4CanHandles[P4_CHASSIS],&out,pdMS_TO_TICKS(1));
         flags=0x01u|(err1==ESP_OK?0x02u:0u)|(err2==ESP_OK?0x04u:0u);
-        if(err1==ESP_OK)addOk++;else addFail++;
-        if(err2==ESP_OK)addOk++;else addFail++;
+        if(err1==ESP_OK){addOk++;__atomic_add_fetch(&p4CanTxAccepted[P4_CHASSIS],1U,__ATOMIC_RELAXED);}
+        else{addFail++;__atomic_add_fetch(&p4CanTxRejected[P4_CHASSIS],1U,__ATOMIC_RELAXED);}
+        if(err2==ESP_OK){addOk++;__atomic_add_fetch(&p4CanTxAccepted[P4_CHASSIS],1U,__ATOMIC_RELAXED);}
+        else{addFail++;__atomic_add_fetch(&p4CanTxRejected[P4_CHASSIS],1U,__ATOMIC_RELAXED);}
       }
       xSemaphoreGive(canTxBarrierMutex);
     }else{
@@ -166,11 +172,3 @@ static void chinaRestoreEcho(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *
   chinaRestoreLogTotal++;
   portEXIT_CRITICAL(&serviceSettingsMux);
 }
-
-#include "eap_anti_restart.h"  // EAP anti-restart: cached 0x331 replay for TLSSC Restore
-#include "summon_range_unlock.h"  // Infinite-range summon: 0x309 -> 0x3DB coordinate replace
-#include "ultra_drive_modes.h"    // Kickdown + Off-Road + ESP Off + Boost
-#include "ultra_battery_health.h" // Passive BMS Battery Health / SoH monitor
-#include "ultra_wifi_sleep.h"     // Safe Wi-Fi AP auto-sleep for ESP-Hosted
-#include "ultra_strobe.h"         // High-beam 0x249 70 ms strobe
-#include "ultra_can_inspector.h"  // Visual Chinese CAN frame inspector

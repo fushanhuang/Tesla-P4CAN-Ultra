@@ -7,7 +7,7 @@
 int main() {
   const P4CanGpioMap defaults = p4CanGpioDefaultsPure();
   assert(defaults.tx[0] == 20 && defaults.rx[0] == 21);
-  assert(defaults.tx[1] == 50 && defaults.rx[1] == 49);
+  assert(defaults.tx[1] == 22 && defaults.rx[1] == 23);
   assert(defaults.tx[2] == 26 && defaults.rx[2] == 27);
   assert(p4CanGpioMapValidPure(defaults));
   for (unsigned pin = 0; pin < 256; ++pin) {

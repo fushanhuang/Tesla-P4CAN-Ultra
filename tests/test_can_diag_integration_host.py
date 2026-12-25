@@ -69,7 +69,9 @@ import hashlib,json,re
 from diagnostic_inverse import approved_base_bytes
 baseline=json.loads((ROOT/'DIAGNOSTIC_BASELINE.json').read_text())
 assert baseline['basePackage']=='P4-CAN-Universal-v3.31.5'
+from ultra_source_contract import verify_ultra_file
 for name,expectedHash in baseline['protectedFiles'].items():
+ if verify_ultra_file(name,(ROOT/name).read_bytes()):continue
  text=approved_base_bytes(name,(ROOT/name).read_bytes()).decode().replace('\r\n','\n')
  if name == 'pin_config.h':
   # Only the user-requested physical CAN 2 GPIO move differs from this baseline.

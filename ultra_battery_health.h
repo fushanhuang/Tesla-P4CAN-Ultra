@@ -30,6 +30,7 @@
 #define ULTRA_BATT_KEY_ORIG  "packX10"   // reference original pack kWh * 10 (default 600 = 60.0 kWh)
 
 static portMUX_TYPE ultraBattMux = portMUX_INITIALIZER_UNLOCKED;
+static bool uBattCalibrated=false;
 static volatile uint16_t uBattOrigKwhX10 = 600; // 60.0 kWh default (2022 M3 LFP)
 
 static volatile bool     uBatt132Seen = false;
@@ -46,6 +47,14 @@ static volatile uint16_t uBattSocUiX10 = 0;    // 0..1000 (0.0..100.0 % exact sc
 static volatile uint16_t uBattBolKwhX10 = 0;   // 0.1 kWh factory BoL energy from BMS
 static volatile bool     uBattBolFrom392 = false;
 
+// Ambiguous legacy capacities (low byte 0,1,2) need consecutive evidence
+// on one bus. A true mux stream must not qualify by alternating its pages.
+struct UltraLegacyCandidate {
+  uint16_t full=0;
+  uint32_t ms=0;
+  uint8_t count=0;
+};
+static UltraLegacyCandidate uBattCandidate[P4_CAN_COUNT]={};
 static volatile bool     uBatt352Seen = false;
 static volatile bool     uBatt352MuxMode = false; // latched true once muxed 0x352 detected
 static volatile uint32_t uBatt352Ms = 0;
@@ -66,7 +75,8 @@ static volatile uint16_t uBattMinCellMv = 0;   // mV
 static void ultraBatteryLoad() {
   Preferences p;
   if (!p.begin(ULTRA_BATT_NS, true)) return;
-  uint16_t v = p.getUShort(ULTRA_BATT_KEY_ORIG, 600);
+  uint16_t v = p.getUShort(ULTRA_BATT_KEY_ORIG, 0);
+  uBattCalibrated=v>=450 && v<=1200;
   p.end();
   if (v < 450 || v > 1200) v = 600;
   portENTER_CRITICAL(&ultraBattMux);
@@ -82,13 +92,22 @@ static bool ultraBatterySaveOrigKwh(uint16_t kwhX10) {
   p.end();
   if (ok) {
     portENTER_CRITICAL(&ultraBattMux);
-    uBattOrigKwhX10 = kwhX10;
+    uBattOrigKwhX10 = kwhX10;uBattCalibrated=true;
     portEXIT_CRITICAL(&ultraBattMux);
   }
   return ok;
 }
 
+static uint32_t uBattTempMs=0,uBattCellMs=0;
+static void ultraBatteryExpireLocked(uint32_t now) {
+  if ((uint32_t)(now-uBatt132Ms)>2000u) uBatt132Seen=false;
+  if ((uint32_t)(now-uBatt292Ms)>5000u) uBatt292Seen=false;
+  if ((uint32_t)(now-uBatt352Ms)>10000u) uBatt352Seen=false;
+  if ((uint32_t)(now-uBattTempMs)>10000u) uBattTempSeen=false;
+  if ((uint32_t)(now-uBattCellMs)>10000u) uBattCellSeen=false;
+}
 static inline double ultraBatteryComputeSocPctLocked() {
+  ultraBatteryExpireLocked(millis());
   if (uBatt292Seen) {
     return (double)uBattSocUiX10 / 10.0;
   }
@@ -168,64 +187,49 @@ static void ultraBatteryObserve(uint8_t bus, uint32_t id, uint8_t dlc,
   }
 
   if (id == 0x352u && dlc == 8u) {
-    // Auto-detect 2021+/2022+ multiplexed 0x352 vs legacy <2021 un-multiplexed 0x352:
-    //   In newer BMS, d[0] is the mux index (0, 1, or 2; upper 6 bits are 0).
-    //   In legacy BMS, d[0] holds nominalFullPackEnergy low 8 bits (e.g. 600 -> 0x58).
-    const bool looksMuxed = ((d[0] & 0xFCu) == 0u) && (d[0] <= 2u);
-    if (looksMuxed || uBatt352MuxMode) {
-      const uint8_t mux = d[0] & 0x03u;
-      if (mux == 0u) {
-        const uint16_t fullRaw  = (uint16_t)d[2] | ((uint16_t)d[3] << 8); // 0.02 kWh
-        const uint16_t remRaw   = (uint16_t)d[4] | ((uint16_t)d[5] << 8); // 0.02 kWh
-        const uint16_t idealRaw = (uint16_t)d[6] | ((uint16_t)d[7] << 8); // 0.02 kWh
-        // Plausibility: full pack 20.0..140.0 kWh (raw 1000..7000)
-        if (fullRaw >= 1000u && fullRaw <= 7000u && remRaw <= fullRaw + 500u) {
-          portENTER_CRITICAL(&ultraBattMux);
-          uBatt352MuxMode = true;
-          uBattFullKwhX10  = (uint16_t)((fullRaw + 2u) / 5u);
-          uBattRemKwhX10   = (uint16_t)((remRaw + 2u) / 5u);
-          if (idealRaw <= 7500u) uBattIdealKwhX10 = (uint16_t)((idealRaw + 2u) / 5u);
-          uBatt352Ms = ms;
-          uBatt352Seen = true;
-          portEXIT_CRITICAL(&ultraBattMux);
-        }
-      } else if (mux == 1u) {
-        const uint16_t bufRaw = (uint16_t)d[2] | ((uint16_t)d[3] << 8); // 0.01 kWh
-        const uint16_t expRaw = (uint16_t)d[4] | ((uint16_t)d[5] << 8); // 0.02 kWh
-        if (bufRaw <= 2000u) {
-          portENTER_CRITICAL(&ultraBattMux);
-          uBatt352MuxMode = true;
-          uBattBufKwhX10 = (uint16_t)((bufRaw + 5u) / 10u);
-          if (expRaw <= 7500u) uBattExpKwhX10 = (uint16_t)((expRaw + 2u) / 5u);
-          portEXIT_CRITICAL(&ultraBattMux);
-        }
-      } else if (mux == 2u) {
-        portENTER_CRITICAL(&ultraBattMux);
-        uBatt352MuxMode = true;
-        portEXIT_CRITICAL(&ultraBattMux);
+    uint64_t raw=0;
+    for(unsigned i=0;i<8;i++) raw|=uint64_t(d[i])<<(8*i);
+    const uint16_t full=raw&0x7ff, rem=(raw>>11)&0x7ff;
+    const uint16_t expected=(raw>>22)&0x7ff, ideal=(raw>>33)&0x7ff;
+    const uint16_t buffer=(raw>>55)&0xff;
+    const bool legacy=full>=200 && full<=1400 && rem<=full+100;
+    const uint16_t fullRaw=(raw>>16)&0xffff, remRaw=(raw>>32)&0xffff;
+    const uint16_t idealRaw=(raw>>48)&0xffff;
+    const bool muxEnergy=d[0]==0 && fullRaw>=1000 && fullRaw<=7000 && remRaw<=fullRaw+500;
+    portENTER_CRITICAL(&ultraBattMux);
+    auto &candidate=uBattCandidate[bus];
+    const bool muxLive=uBatt352MuxMode && uBatt352Seen && uint32_t(ms-uBatt352Ms)<=10000u;
+    const bool uncertain=legacy && d[0]<=2;
+    if (uncertain && !muxLive) {
+      if (!candidate.count || candidate.full!=full || uint32_t(ms-candidate.ms)>5000u)
+        candidate={full,ms,1};
+      else if (ms!=candidate.ms) {
+        if (candidate.count<3) ++candidate.count;
+        candidate.ms=ms;
       }
-      return;
+    } else candidate={};
+    if (muxEnergy && (muxLive || !legacy)) {
+      if (!muxLive) uBattBufKwhX10=uBattExpKwhX10=0;
+      uBatt352MuxMode=true;
+      uBattFullKwhX10=(fullRaw+2u)/5u;
+      uBattRemKwhX10=(remRaw+2u)/5u;
+      uBattIdealKwhX10=idealRaw<=7500u?(idealRaw+2u)/5u:0;
+      uBatt352Ms=ms;
+      uBatt352Seen=true;
+    } else if (muxLive && d[0]==1 && fullRaw<=2000u) {
+      uBattBufKwhX10=(fullRaw+5u)/10u;
+      if (remRaw<=7500u) uBattExpKwhX10=(remRaw+2u)/5u;
+    } else if (!muxLive && legacy && (!uncertain || candidate.count>=3)) {
+      uBatt352MuxMode=false;
+      uBattFullKwhX10=full;
+      uBattRemKwhX10=rem;
+      uBattExpKwhX10=expected==0x7ff?0:expected;
+      uBattIdealKwhX10=ideal==0x7ff?0:ideal;
+      uBattBufKwhX10=(buffer<full && buffer!=0xff)?buffer:0;
+      uBatt352Ms=ms;
+      uBatt352Seen=true;
     }
-
-    // Legacy (<2021) non-muxed 0x352: 11-bit fields at 0, 11, 22, 33 (0.1 kWh) & 55|8 buffer
-    uint64_t raw = 0;
-    for (uint8_t i = 0; i < 8u; ++i) raw |= ((uint64_t)d[i]) << (i * 8u);
-    const uint16_t full  = (uint16_t)(raw & 0x7FFu);
-    const uint16_t rem   = (uint16_t)((raw >> 11) & 0x7FFu);
-    const uint16_t expE  = (uint16_t)((raw >> 22) & 0x7FFu);
-    const uint16_t ideal = (uint16_t)((raw >> 33) & 0x7FFu);
-    const uint16_t bufE  = (uint16_t)((raw >> 55) & 0xFFu);
-    if (full >= 200u && full <= 1400u && rem != 0x7FFu && rem <= full + 100u) {
-      portENTER_CRITICAL(&ultraBattMux);
-      uBattFullKwhX10 = full;
-      uBattRemKwhX10 = rem;
-      if (expE != 0x7FFu) uBattExpKwhX10 = expE;
-      if (ideal != 0x7FFu) uBattIdealKwhX10 = ideal;
-      if (bufE != 0xFFu && bufE < full) uBattBufKwhX10 = bufE;
-      uBatt352Ms = ms;
-      uBatt352Seen = true;
-      portEXIT_CRITICAL(&ultraBattMux);
-    }
+    portEXIT_CRITICAL(&ultraBattMux);
     return;
   }
 
@@ -240,7 +244,7 @@ static void ultraBatteryObserve(uint8_t bus, uint32_t id, uint8_t dlc,
         portENTER_CRITICAL(&ultraBattMux);
         uBattMaxTempX10 = tMax;
         uBattMinTempX10 = tMin;
-        uBattTempSeen = true;
+        uBattTempMs=ms; uBattTempSeen = true;
         portEXIT_CRITICAL(&ultraBattMux);
       }
     } else if (mux == 1u) {
@@ -253,7 +257,7 @@ static void ultraBatteryObserve(uint8_t bus, uint32_t id, uint8_t dlc,
         portENTER_CRITICAL(&ultraBattMux);
         uBattMaxCellMv = vMaxMv;
         uBattMinCellMv = vMinMv;
-        uBattCellSeen = true;
+        uBattCellMs=ms; uBattCellSeen = true;
         portEXIT_CRITICAL(&ultraBattMux);
       }
     }
@@ -262,12 +266,17 @@ static void ultraBatteryObserve(uint8_t bus, uint32_t id, uint8_t dlc,
 
 static String ultraBatteryStatsJson() {
   portENTER_CRITICAL(&ultraBattMux);
+  const uint32_t now=millis();
+  ultraBatteryExpireLocked(now);
+  const uint32_t hvAge=uBatt132Ms ? now-uBatt132Ms : UINT32_MAX;
+  const uint8_t hvBus=uBatt132Bus, hvDlc=uBatt132Dlc;
   const bool s132 = uBatt132Seen, s292 = uBatt292Seen, s352 = uBatt352Seen;
   const bool sMux = uBatt352MuxMode;
   const bool sTmp = uBattTempSeen, sCell = uBattCellSeen;
-  const int32_t vMv = uBattVoltMv, iMa = uBattCurrMa;
+  const int32_t vMv = s132?uBattVoltMv:0, iMa = s132?uBattCurrMa:0;
   const uint16_t full = uBattFullKwhX10, rem = uBattRemKwhX10, ideal = uBattIdealKwhX10;
   const uint16_t bufE = uBattBufKwhX10, bol = uBattBolKwhX10, orig = uBattOrigKwhX10;
+  const bool calibrated=uBattCalibrated;
   const double socPct = ultraBatteryComputeSocPctLocked();
   const int16_t tMax = uBattMaxTempX10, tMin = uBattMinTempX10;
   const uint16_t cMax = uBattMaxCellMv, cMin = uBattMinCellMv;
@@ -279,19 +288,23 @@ static String ultraBatteryStatsJson() {
   const double fullKwh = full / 10.0;
   const double remKwh = rem / 10.0;
   const double origKwh = orig / 10.0;
-  double sohPct = (s352 && orig > 0) ? (100.0 * full / orig) : 0.0;
+  const uint16_t reference=calibrated ? orig : bol;
+  double sohPct = (s352 && reference > 0) ? (100.0 * full / reference) : 0.0;
   if (sohPct > 100.0) sohPct = 100.0;
-  const double degPct = s352 ? (100.0 - sohPct) : 0.0;
+  const double degPct = s352 && reference ? (100.0 - sohPct) : 0.0;
 
   char buf[32];
   String json;
   JsonWriterArduino jw(json);
   jw.boolean("ok", true);
   jw.boolean("hvSeen", s132);
-  jw.u32("hvBus", uBatt132Bus);
-  jw.u32("hvDlc", uBatt132Dlc);
+  jw.u32("hvAgeMs",hvAge);
+  jw.u32("hvBus",hvBus);
+  jw.u32("hvDlc",hvDlc);
   jw.boolean("socUiSeen", s292);
   jw.boolean("energySeen", s352);
+  jw.boolean("sohValid",s352 && reference);
+  jw.string("sohSource",calibrated?"manual":bol?"bms":"unknown");
   jw.boolean("energyMux", sMux);
   jw.boolean("tempSeen", sTmp);
   jw.boolean("cellSeen", sCell);

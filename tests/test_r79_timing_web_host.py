@@ -124,6 +124,7 @@ def function(source, signature):
  return source[start:end]
 
 DIAG=r'''
+[[maybe_unused]] static bool httpLowHeapGuard(unsigned,unsigned){return false;}
 #include <cassert>
 #include <cstdint>
 #include <cstdio>

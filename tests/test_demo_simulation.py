@@ -1,8 +1,9 @@
 from pathlib import Path
+import os
 from playwright.sync_api import sync_playwright
 root=Path(__file__).resolve().parents[1]
 with sync_playwright() as pw:
- browser=pw.chromium.launch(executable_path=r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',headless=True)
+ browser=pw.chromium.launch(executable_path=os.getenv('PLAYWRIGHT_CHROMIUM_EXECUTABLE'),headless=True)
  page=browser.new_page(viewport=dict(width=1280,height=1000));errors=[]
  page.on('pageerror',lambda e:errors.append(str(e)))
  url=(root/'dashboard_demo.html').as_uri()

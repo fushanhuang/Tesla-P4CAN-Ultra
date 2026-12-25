@@ -1,24 +1,6 @@
 #pragma once
-// ─────────────────────────────────────────────────────────────
-// EAP / TLSSC anti-restart — High-priority cached 0x331 replay
-//
-// Enhancements over upstream PR #15:
-//   1) Fixed 6-byte (12 hex char) 0x331 NVS load bug (Tesla Model 3/Y
-//      0x331 DLC is 6 bytes, not 8). Now supports DLC 1..8 cleanly.
-//   2) Independent NVS-persisted toggle ("0x331 补发", key features/eapNrOn,
-//      default ON) while still requiring "TLSSC Restore" as prerequisite.
-//   3) Higher boot-up priority:
-//        - eapNrBootPrime() fires immediately after CHASSIS CAN comes up
-//          in setup(), BEFORE Wi-Fi/BLE/Web/other tasks start.
-//        - eapNrTick() runs at the top of CAN-B service loop (right after
-//          R79 checkpoint, ahead of preheat/window/continuous-AP/TSL9).
-//        - Two-phase cadence: 20 Hz (50 ms) for first 5 s boot burst,
-//          then 10 Hz (100 ms) for the rest of the 60 s window.
-//        - Short 2 ms bounded barrier/TX wait so boot replay wins over
-//          lower-priority traffic; ESP_ERR_TIMEOUT is counted as "busy"
-//          (yield), not failure.
-//   4) Rich live state & diagnostics for Web UI status display.
-// ─────────────────────────────────────────────────────────────
+// A new controller session starts silent. Only a recent CHASSIS RX observation
+// permits cached transmission. Record the first accepted enqueue separately.
 
 #include <Arduino.h>
 
@@ -26,15 +8,13 @@
 #define EAP_NR_KEY_ON         "eapNrOn"    // independent toggle (default true)
 #define EAP_NR_KEY_FRAME      "eapFrame"   // cached 0x331 payload (2..16 hex chars)
 #define EAP_NR_WINDOW_MS      60000u
+#define EAP_NR_BOOT_BLIND_MS  10000u       // max pre-0x331 blind boot prime (12V sleep safe)
 #define EAP_NR_FAST_WINDOW_MS 5000u
 #define EAP_NR_FAST_PERIOD_MS 50u          // 20 Hz during first 5 s
 #define EAP_NR_PERIOD_MS      100u         // 10 Hz during 5..60 s
 #define EAP_NR_MAX_FRAME      650u
-#define EAP_NR_STOCK_FRESH_MS 2000u
-// [v11] Vehicle-wake re-arm: car MCU latches DAS config only at boot / sleep-wake.
-// Detect a wake edge as "CAN bus silent >6 s then active again" (upstream
-// NO_REBOOT.md rule) and re-open one replay window per wake.
-#define EAP_NR_WAKE_SILENT_MS 6000u
+#define EAP_NR_STOCK_FRESH_MS 2500u
+#define EAP_NR_MCU_REBOOT_GAP_MS 6000u
 
 static volatile bool     eapNrEnabled = true;
 static uint8_t           eapNrFrame[8] = {};
@@ -50,12 +30,13 @@ static volatile uint32_t eapNrReplayFail = 0;
 static volatile uint32_t eapNrReplayBusy = 0;
 static volatile uint32_t eapNrReplaySkip = 0;
 static volatile uint32_t eapNrLastReplayMs = 0;
+static volatile uint32_t eapNrAttemptMs=0, eapNrConsumedRxMs=0;
+static volatile bool eapNrAwaitStock=false;
+static volatile bool eapNrWakeConfirmPending=false;
+static bool eapNrContinuousRx=false;
 static volatile int16_t  eapNrLastErr = 0;
 static volatile uint32_t eapNrArmedMs = 0;
 static volatile uint16_t eapNrBurst = 0;
-// [v11] wake-edge detection state
-static volatile uint32_t eapNrWakeRearms = 0;   // number of windows re-opened by a wake edge
-static volatile uint32_t eapNrBusLastMs  = 0;   // last time ANY car CAN frame was seen
 
 static void eapNrLoad() {
   Preferences p;
@@ -142,6 +123,7 @@ static void eapNrReapplyModeOnModeChange(uint8_t mode) {
 }
 
 static void eapNrServicePersistInLoop() {
+  if (canMaintenanceActive()) return;
   if (eapNrPersistPending && !eapNrPersisted) {
     eapNrPersistFrame();
   }
@@ -164,8 +146,9 @@ static bool eapNrSetEnabled(bool on) {
       if (eapNrFrameValid && !eapNrPersisted) eapNrPersistFrame();
       eapNrArmedMs = 0;
       eapNrBurst = 0;
-      eapNrStockMs = 0;
+      eapNrAttemptMs=0;
       eapNrLastReplayMs = 0;
+      eapNrWakeConfirmPending = false;
     }
   }
   xSemaphoreGive(canTxBarrierMutex);
@@ -198,63 +181,38 @@ static esp_err_t eapNrTransmitChassisDirect(TickType_t txWait) {
   return err;
 }
 
-// Earliest boot-time prime: called right after p4CanInstall() in setup(),
-// before CAN tasks, Wi-Fi, BLE, or WebServer start, to beat MCU boot latch.
-static void eapNrBootPrime() {
-  portENTER_CRITICAL(&serviceSettingsMux);
-  const bool active = chinaRestoreEnabled && eapNrEnabled;
-  portEXIT_CRITICAL(&serviceSettingsMux);
-  if (!active || !eapNrFrameValid || canUsbPassive() || canTxAdministrativeHold) return;
-  if (!p4CanHandles[P4_CHASSIS] || !p4CanOnline[P4_CHASSIS]) return;
-
-  const uint32_t now = (uint32_t)millis();
-  if (eapNrArmedMs == 0) eapNrArmedMs = now ? now : 1u;
-  const esp_err_t err = eapNrTransmitChassisDirect(pdMS_TO_TICKS(5));
-  eapNrLastErr = (int16_t)err;
-  if (err == ESP_OK) {
-    eapNrBootPrimeOk = true;
-    eapNrReplayOk++;
-    eapNrBurst++;
-    eapNrLastReplayMs = now ? now : 1u;
-  } else if (err == ESP_ERR_TIMEOUT) {
-    eapNrReplayBusy++;
-  } else {
-    eapNrReplayFail++;
-  }
-}
-
-// [v11] Re-open the replay window when the vehicle wakes from CAN sleep.
-// The MCU latches DAS config only at boot / sleep-wake; feeding a pre-written
-// (patched) 0x331 right after a wake edge is what avoids the config-mismatch
-// reboot. Upstream NO_REBOOT.md: treat "CAN bus silent >6 s then active again"
-// as a wake edge. This hook runs on EVERY car CAN frame (both RX paths).
-static void eapNrObserveBusActivity(uint32_t ms) {
-  const uint32_t now = ms ? ms : (uint32_t)millis();
-  if (eapNrBusLastMs != 0u &&
-      (uint32_t)(now - eapNrBusLastMs) >= EAP_NR_WAKE_SILENT_MS) {
-    // Bus was quiet >=6 s and now a frame arrived -> vehicle woke up.
-    portENTER_CRITICAL(&serviceSettingsMux);
-    const bool active = chinaRestoreEnabled && eapNrEnabled;
-    portEXIT_CRITICAL(&serviceSettingsMux);
-    if (active && eapNrFrameValid) {
-      // Re-arm: reset window start + frame cap so one fresh burst fires for
-      // this wake. Keep the cached frame (do NOT synthesize a new one).
-      eapNrArmedMs = now ? now : 1u;
-      eapNrReplayOk = 0;
-      eapNrLastReplayMs = 0;
-      eapNrStockMs = 0;   // force a burst before trusting stock frames again
-      eapNrWakeRearms++;
-    }
-  }
-  eapNrBusLastMs = now;
-}
+static int64_t eapNrStartUs=0;
+static volatile uint32_t uBootPrimeUs=0;
+static volatile bool uBootPrimeRecorded=false;
 
 // Called next to chinaRestoreEcho() for every stock 0x331, on both CAN paths.
 static void eapNrObserve331(uint8_t bus, uint32_t id, uint8_t dlc,
                             const uint8_t *data, uint32_t ms) {
   if (bus != P4_CHASSIS || id != 0x331u || dlc < 1 || dlc > 8 || !data) return;
   eapNrStockRx++;
-  eapNrStockMs = ms ? ms : 1u;
+  const uint32_t stamp=ms ? ms : 1u;
+  // Only renewed source evidence re-arms a lapsed session. Other traffic
+  // alone does not establish a restart or validate the cached payload.
+  // After a >=6 s sleep gap, require a 2nd stock 0x331 within 2.5 s before
+  // starting continuous 20 Hz replay so 1-frame sleep checks never wake the car.
+  if (eapNrAwaitStock) {
+    eapNrArmedMs=stamp;
+    eapNrBurst=0;
+    eapNrWakeConfirmPending=false;
+  } else if (eapNrStockMs) {
+    const uint32_t gap = (uint32_t)(stamp - eapNrStockMs);
+    if (gap >= EAP_NR_MCU_REBOOT_GAP_MS) {
+      eapNrWakeConfirmPending = true;
+    } else if (eapNrWakeConfirmPending && gap <= EAP_NR_STOCK_FRESH_MS) {
+      eapNrWakeConfirmPending = false;
+      eapNrArmedMs = stamp;
+      eapNrBurst = 0;
+    }
+  } else {
+    eapNrWakeConfirmPending = false;
+  }
+  eapNrStockMs=stamp;
+  eapNrAwaitStock=false;
   uint8_t patched[8] = {};
   for (uint8_t i = 0; i < dlc; i++) patched[i] = data[i];
   portENTER_CRITICAL(&serviceSettingsMux);
@@ -269,63 +227,54 @@ static void eapNrObserve331(uint8_t bus, uint32_t id, uint8_t dlc,
     eapNrFrameLen = dlc;
     eapNrFrameValid = true;
     // Defer NVS flash write out of the Core 1 CAN RX hot path to prevent cache stalls.
-    if (persist) {
-      eapNrPersisted = false;
-      eapNrPersistPending = true;
-    }
+    eapNrPersisted=false;
+    eapNrPersistPending=persist;
   }
   portEXIT_CRITICAL(&serviceSettingsMux);
 }
 
-// High-priority boot-time replay tick: called at the top of CAN-B service loop.
-// [v08 fix 2026-12-19] Aligned with upstream P4can-No-Reboot / PR #15 stop rules.
-//   The v07 logic had NO yield / NO window / NO frame cap and replayed at 20 Hz
-//   forever while parked (gateParked). That saturated the DAS 0x331 mailbox even
-//   after the MCU had booted and started its own 0x331, which is exactly when an
-//   open-door wake triggers a MCU config-mismatch reboot. New rules:
-//     1) YIELD: if the car is itself sending fresh stock 0x331 (<2 s), stop the
-//        proactive replay and let chinaRestoreEcho() do read-modify-rewrite.
-//     2) WINDOW: only replay inside the 60 s window after the boot burst starts.
-//     3) CAP: stop after EAP_NR_MAX_FRAME (600) successful replays.
-//     4) NO parked-forever 20 Hz: first 5 s 20 Hz, then 10 Hz; gateParked no
-//        longer keeps the mailbox saturated indefinitely.
+// Preserve the initial cached window (capped to EAP_NR_BOOT_BLIND_MS before any
+// stock 0x331 is seen). After startup, traffic without a confirmed awake stock
+// 0x331 stream is insufficient to extend or re-arm a session during sleep.
+static bool eapNrWindowActive(uint32_t now, uint32_t rx) {
+  if (activeProfileIsYl() || !rx || uint32_t(now-rx)>EAP_NR_PERIOD_MS ||
+      eapNrAwaitStock || canUsbPassive() || canTxAdministrativeHold) return false;
+  if (eapNrStockMs) {
+    if (eapNrWakeConfirmPending) return false;
+    return uint32_t(now-eapNrStockMs)<=EAP_NR_STOCK_FRESH_MS;
+  }
+  return !eapNrArmedMs || uint32_t(now-eapNrArmedMs)<EAP_NR_BOOT_BLIND_MS;
+}
+
 static void eapNrTick() {
   portENTER_CRITICAL(&serviceSettingsMux);
-  const bool active = chinaRestoreEnabled && eapNrEnabled;
+  const bool active=chinaRestoreEnabled && eapNrEnabled;
   portEXIT_CRITICAL(&serviceSettingsMux);
-  if (!active) return;
-
-  const uint32_t now = (uint32_t)millis();
-  const uint32_t elapsed = eapNrArmedMs ? (uint32_t)(now - eapNrArmedMs) : 0u;
-
-  // [v08] rule 2: 60 s boot window expired -> stop proactive replay for good.
-  if (eapNrArmedMs != 0u && elapsed >= EAP_NR_WINDOW_MS) return;
-  // [v08] rule 3: 600-frame cap reached -> stop.
-  if (eapNrReplayOk >= EAP_NR_MAX_FRAME) return;
-  // [v08] rule 1: car is sending its own fresh 0x331 -> yield to echo path.
-  const bool stockFresh = eapNrStockMs != 0u &&
-      (uint32_t)(now - eapNrStockMs) < EAP_NR_STOCK_FRESH_MS;
-  if (stockFresh) return;
-
-  // [v08] rule 4: no parked-forever burst; strict first-5s 20 Hz then 10 Hz.
-  const uint32_t periodMs = (elapsed < EAP_NR_FAST_WINDOW_MS)
+  const uint32_t now=millis();
+  const uint32_t rx=p4CanLastRxMs[P4_CHASSIS];
+  if (!active || !eapNrWindowActive(now,rx)) return;
+  if (rx!=eapNrConsumedRxMs) {
+    eapNrContinuousRx=eapNrConsumedRxMs && uint32_t(rx-eapNrConsumedRxMs)<=EAP_NR_PERIOD_MS;
+    eapNrConsumedRxMs=rx;
+  } else if (!eapNrContinuousRx || uint32_t(now-rx)>=EAP_NR_PERIOD_MS) return;
+  const uint32_t elapsed=eapNrArmedMs ? uint32_t(now-eapNrArmedMs) : 0u;
+  const bool parkedFast = gateParked;
+  const uint32_t periodMs = (elapsed < EAP_NR_FAST_WINDOW_MS || parkedFast)
       ? EAP_NR_FAST_PERIOD_MS : EAP_NR_PERIOD_MS;
-  if (eapNrLastReplayMs && (uint32_t)(now - eapNrLastReplayMs) < periodMs) return;
+  if (eapNrAttemptMs && uint32_t(now-eapNrAttemptMs)<periodMs) return;
+  // Throttle failed attempts too, including lock contention and TX backpressure.
+  eapNrAttemptMs=now;
 
   if (!canTxBarrierMutex || xSemaphoreTake(canTxBarrierMutex, pdMS_TO_TICKS(2)) != pdTRUE) {
     eapNrReplayBusy++;   // another injector holds the barrier; yield, retry next tick
     return;
   }
-  const uint32_t epoch = canTxEpochSnapshot();
   do {
-    if (canTxAdministrativeHold || canUsbPassive() ||
+    if (!eapNrWindowActive(millis(),rx) || !chinaRestoreEnabled || !eapNrEnabled ||
         !p4CanOnline[P4_CHASSIS] || !p4CanHandles[P4_CHASSIS] ||
-        epoch == 0u || epoch != canTxBarrierState.epoch) break;
+        canTxBarrierState.epoch == 0u) break;
     if (p4CanBusB() == P4_CHASSIS && !twaiNonSummonAdmissionOpen()) break;
-    // [v08] re-check yield after taking the barrier (stock frame may have arrived).
-    if (eapNrStockMs != 0u &&
-        (uint32_t)(millis() - eapNrStockMs) < EAP_NR_STOCK_FRESH_MS) break;
-    if (eapNrArmedMs == 0) eapNrArmedMs = now ? now : 1u;
+    if (eapNrArmedMs == 0u) eapNrArmedMs = now ? now : 1u;
     if (!eapNrFrameValid) { eapNrReplaySkip++; break; }
 
     const esp_err_t err = eapNrTransmitChassisDirect(pdMS_TO_TICKS(2));
@@ -333,7 +282,17 @@ static void eapNrTick() {
     if (err == ESP_ERR_TIMEOUT) { eapNrReplayBusy++; break; }
     eapNrLastReplayMs = now ? now : 1u;
     if (eapNrBurst < 65535u) eapNrBurst++;
-    if (err == ESP_OK) eapNrReplayOk++; else eapNrReplayFail++;
+    if (err == ESP_OK) {
+      if (!eapNrBootPrimeOk) {
+        const int64_t duration=esp_timer_get_time()-eapNrStartUs;
+        if (duration>0 && duration<=UINT32_MAX) {
+          uBootPrimeUs=(uint32_t)duration;
+          __atomic_store_n(&uBootPrimeRecorded,true,__ATOMIC_RELEASE);
+        }
+        eapNrBootPrimeOk=true;
+      }
+      eapNrReplayOk++;
+    } else eapNrReplayFail++;
   } while (0);
   xSemaphoreGive(canTxBarrierMutex);
 }
@@ -351,13 +310,25 @@ static void eapNrStatsAppend(String &json) {
   portEXIT_CRITICAL(&serviceSettingsMux);
   const uint32_t now = (uint32_t)millis();
   const bool stockFresh = eapNrStockMs != 0 &&
-      (uint32_t)(now - eapNrStockMs) < EAP_NR_STOCK_FRESH_MS;
-  const bool windowActive = true;
+      (uint32_t)(now - eapNrStockMs) <= EAP_NR_STOCK_FRESH_MS;
+  const bool windowActive=eapNrWindowActive(now,p4CanLastRxMs[P4_CHASSIS]);
+
+  uint8_t gate = 0u;
+  const char *gateName = "off";
+  if (!on || !prereq || activeProfileIsYl() || !frameValid) {
+    gate = 0u; gateName = "off";
+  } else if (windowActive) {
+    if (eapNrStockMs != 0u) { gate = 1u; gateName = "stock"; }
+    else { gate = 2u; gateName = "boot_prime"; }
+  } else {
+    gate = 3u; gateName = "sleep_blocked";
+  }
 
   const char *state = "off";
   if (!on) state = "off";
   else if (!prereq) state = "prereq";
   else if (!frameValid) state = "wait_first";
+  else if (!windowActive) state = "done";
   else state = "replaying";
 
   json += ",\"eap\":{\"enabled\":";
@@ -365,6 +336,8 @@ static void eapNrStatsAppend(String &json) {
   json += ",\"prereq\":";
   json += prereq ? "true" : "false";
   json += ",\"state\":\""; json += state;
+  json += "\",\"gate\":"; json += String((unsigned)gate);
+  json += ",\"gateName\":\""; json += gateName;
   json += "\",\"cacheValid\":";
   json += frameValid ? "true" : "false";
   json += ",\"cacheLen\":"; json += String((unsigned)frameLen);
@@ -382,7 +355,6 @@ static void eapNrStatsAppend(String &json) {
   json += ",\"replayFail\":"; json += String((unsigned long)eapNrReplayFail);
   json += ",\"replayBusy\":"; json += String((unsigned long)eapNrReplayBusy);
   json += ",\"replaySkip\":"; json += String((unsigned long)eapNrReplaySkip);
-  json += ",\"wakeRearms\":"; json += String((unsigned long)eapNrWakeRearms);
   json += ",\"burst\":"; json += String((unsigned)eapNrBurst);
   json += ",\"lastErr\":"; json += String((int)eapNrLastErr);
   json += ",\"lastErrName\":\"";

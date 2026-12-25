@@ -259,14 +259,14 @@ enum class Deny : uint8_t {
   BrakeReleased, GearInvalid, AcceleratorPressed, SpeedInvalid, Moving,
   DoorNotClosed, BuckleOff, TemplateMissing, TemplateStale, TemplateAmbiguous,
   EncoderInvalid, TxFailed, WaitConfirm, ConfirmTimeout, ConfirmedSameGear, Cooldown,
-  BrakeActionUsed, BrakeNotArmed, HardSpeedCut, StateFailed
+  BrakeActionUsed, BrakeNotArmed, HardSpeedCut, StateFailed, InputChanged
 };
 inline const char *denyName(Deny d) {
   static const char *const names[] = {
     "DISABLED","READY","PROFILE_UNAVAILABLE","NO_CANDIDATE","TARGET_NONE","BRAKE_INVALID",
     "BRAKE_RELEASED","GEAR_INVALID","ACCELERATOR_PRESSED","SPEED_INVALID","MOVING",
     "DOOR_NOT_CLOSED","BUCKLE_OFF","TEMPLATE_MISSING","TEMPLATE_STALE","TEMPLATE_AMBIGUOUS",
-    "ENCODER_INVALID","TX_FAILED","WAIT_CONFIRM","CONFIRM_TIMEOUT","CONFIRMED_SAME_GEAR","COOLDOWN","BRAKE_ACTION_USED","BRAKE_NOT_ARMED","HARD_SPEED_CUT","STATE_FAILED"};
+    "ENCODER_INVALID","TX_FAILED","WAIT_CONFIRM","CONFIRM_TIMEOUT","CONFIRMED_SAME_GEAR","COOLDOWN","BRAKE_ACTION_USED","BRAKE_NOT_ARMED","HARD_SPEED_CUT","STATE_FAILED","INPUT_CHANGED"};
   return names[static_cast<unsigned>(d)];
 }
 struct Action {

@@ -266,6 +266,7 @@ print('PASS: actual policy classifies administrative/transport, manual D/R and A
 # A manual-authorization revoke must invalidate an already-admitted priority slot.
 manual=source_block(source,'static void updateR79ManualSuppressionLocked(')
 MANUAL=r'''
+constexpr int TESLA_GEAR_P=1;bool r79PostApOffHold=false;
 #include <cassert>
 #include <cstdint>
 static volatile uint32_t r79ApGateGeneration=1;

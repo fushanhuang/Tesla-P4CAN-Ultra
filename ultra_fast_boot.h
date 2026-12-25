@@ -2,22 +2,10 @@
 // ─────────────────────────────────────────────────────────────
 // Tesla-P4CAN-Ultra — CAN-First Cold Boot & Fast-Boot Snapshot
 //
-// Stores a CRC32-verified, firmware-version-bound single NVS blob
-// ("p4meta" / "fastboot") containing only the critical fields needed
-// to bring up all 3 native TWAI CAN controllers and prime 0x331
-// within ~3–8 ms of ESP32-P4 boot, ahead of full NVS config loading,
-// ESP-Hosted C5/C6 SDIO init, Wi-Fi AP, and BLE.
-//
-// Safety guarantees:
-//   - Bound to FW_VERSION hash: any OTA update invalidates snapshot
-//     automatically and rebuilds it cleanly on first boot.
-//   - Validated against vehicleProfileValid / Topology / Turn /
-//     p4CanGpioMapValidPure + IEEE CRC32 before trusting any byte.
-//   - Full authoritative NVS config loaders still run immediately
-//     after CAN RX tasks start, ensuring zero schema drift.
-//   - Stored in "p4meta" so Factory Reset & Keep-BLE Reset wipe it
-//     automatically; profile/GPIO/settings resets invalidate it.
-// ─────────────────────────────────────────────────────────────
+// Versioned CRC32 snapshot for the CAN-first path. No stored output is
+// transmitted before observing current-session traffic.
+// A valid blob is only an acceleration hint. Installation always uses the
+// independently loaded profile, hardware mapping and USB policy.
 
 #include <Arduino.h>
 #include <nvs.h>
@@ -51,8 +39,7 @@ struct __attribute__((packed)) UltraFastBootBlob {
 static volatile bool     uFastBootHit         = false;
 static volatile bool     uFastBootSnapshotOk  = false;
 static volatile uint32_t uBootCanReadyUs      = 0;
-static volatile uint32_t uBootPrimeUs         = 0;
-static volatile bool     uBootPrimeRecorded   = false;
+
 static volatile uint32_t uBootFullSetupUs     = 0;
 
 static uint32_t ultraFastBootFnv1a(const char *s) {
@@ -108,37 +95,18 @@ static bool ultraFastBootTryLoad(UltraFastBootBlob &out) {
   return true;
 }
 
-static void ultraFastBootApply(const UltraFastBootBlob &b) {
-  activeVehicleProfile    = b.profile;
-  activeVehicleTopology   = b.topology;
-  activeTurnSignalVariant = b.turnVariant;
-  vehicleProfileSetupMode = false;
-  vehicleProfileNvsError  = false;
-  for (uint8_t i = 0; i < 3; ++i) {
-    p4CanTxPins[i] = b.canTxPins[i];
-    p4CanRxPins[i] = b.canRxPins[i];
-  }
-  p4CanGpioLastError = "";
-  p4CanGpioValid = true;
-  __atomic_store_n(&canUsbPassiveMode, b.usbPassive != 0u, __ATOMIC_RELEASE);
-
-  portENTER_CRITICAL(&serviceSettingsMux);
-  chinaRestoreEnabled = (b.chinaRestore != 0u);
-  eapNrEnabled        = (b.eapNrOn != 0u);
-  portEXIT_CRITICAL(&serviceSettingsMux);
-
-  if (b.eapFrameValid && b.eapFrameLen >= 1u && b.eapFrameLen <= 8u) {
-    for (uint8_t i = 0; i < b.eapFrameLen; ++i) eapNrFrame[i] = b.eapFrame[i];
-    eapNrFrameLen   = b.eapFrameLen;
-    eapNrFrameValid = true;
-    eapNrPersisted  = true;
-  }
-  uFastBootHit        = true;
-  uFastBootSnapshotOk = true;
+static bool ultraFastBootMatches(const UltraFastBootBlob &b) {
+  if (vehicleProfileSetupMode || vehicleProfileNvsError || !p4CanGpioValid ||
+      b.profile!=activeVehicleProfile || b.topology!=activeVehicleTopology ||
+      b.turnVariant!=activeTurnSignalVariant || b.usbPassive!=(canUsbPassive()?1u:0u)) return false;
+  for (unsigned bus=0;bus<3;bus++)
+    if (b.canTxPins[bus]!=p4CanTxPins[bus] || b.canRxPins[bus]!=p4CanRxPins[bus]) return false;
+  return true;
 }
 
 static bool ultraFastBootSave() {
-  if (vehicleProfileSetupMode || vehicleProfileNvsError || !p4CanGpioValid) return false;
+  if (vehicleProfileSetupMode || vehicleProfileNvsError || !p4CanGpioValid ||
+      canMaintenanceActive() || __atomic_load_n(&canUsbTransitionHeld,__ATOMIC_ACQUIRE)) return false;
   if (!vehicleProfileValid(activeVehicleProfile) ||
       !vehicleProfileTopologyValid(activeVehicleProfile, activeVehicleTopology) ||
       !vehicleProfileTurnValid(activeVehicleProfile, activeVehicleTopology, activeTurnSignalVariant)) {
@@ -178,6 +146,9 @@ static bool ultraFastBootSave() {
 
   nvs_handle_t h;
   if (nvs_open(ULTRA_FASTBOOT_NS, NVS_READWRITE, &h) != ESP_OK) return false;
+  if (canMaintenanceActive() || __atomic_load_n(&canUsbTransitionHeld,__ATOMIC_ACQUIRE)) {
+    nvs_close(h); return false;
+  }
   const esp_err_t w = nvs_set_blob(h, ULTRA_FASTBOOT_KEY, &b, sizeof(b));
   const esp_err_t c = (w == ESP_OK) ? nvs_commit(h) : w;
   nvs_close(h);

@@ -23,6 +23,7 @@ p4_can = (ROOT / 'p4_can.h').read_text()
 timing = p4_can[p4_can.index('struct P4CanTimingConfiguration {'):p4_can.index('static bool p4CanInstall(')]
 status = web[web.index('static void p4CanWriteStatus('):web.index('static String canTrafficStatsToJson(')]
 PREAMBLE = r'''
+static bool httpLowHeapGuard(unsigned,unsigned){return false;}
 #include <cassert>
 #include <cstdint>
 #include <cstdio>

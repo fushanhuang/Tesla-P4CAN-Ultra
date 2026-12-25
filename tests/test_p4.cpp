@@ -134,7 +134,7 @@ int main(){
    assert(configs[bus].mode==(listening?TWAI_MODE_LISTEN_ONLY:TWAI_MODE_NORMAL));
    assert(p4CanPassive[bus]==listening);
   }
-  const int tx[]={20,50,26},rx[]={21,49,27};
+  const int tx[]={20,22,26},rx[]={21,23,27};
   for(int bus=0;bus<3;bus++){assert(configs[bus].tx_io==tx[bus]&&configs[bus].rx_io==rx[bus]);assert(configs[bus].rx_queue_len==256);}
   CanFrame frame{};frame.can_id=0x123;frame.can_dlc=8;frame.data[7]=0x5a;
   p4CanExtraFresh=false;assert(p4CanSendFrame(&frame)!=ESP_OK);
@@ -317,7 +317,7 @@ int main(){
  assert(traceEvents.size()==1 && traceEvents[0].kind==4 && traceEvents[0].frame.data[0]==1);
  p4CanExtraFresh=true;assert(p4CanStopAll());
  // Installation, recovery and physical teardown share the boot-effective map.
- p4CanTxPins[0]=22;p4CanRxPins[0]=23;
+ p4CanTxPins[0]=22;p4CanRxPins[0]=23; p4CanTxPins[1]=50;p4CanRxPins[1]=49;
  for(uint8_t bus=0;bus<3;bus++)assert(p4CanInstall(bus,false));
  assert(configs[0].controller_id==0&&configs[0].tx_io==22&&configs[0].rx_io==23);
  assert(configs[1].controller_id==1&&configs[1].tx_io==50&&configs[1].rx_io==49&&configs[1].mode==TWAI_MODE_LISTEN_ONLY);

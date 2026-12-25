@@ -28,6 +28,7 @@ static void invalidateCanTxStateInternal(uint8_t invalidatedBusMask) {
                              xSemaphoreTake(canTxBarrierMutex, portMAX_DELAY) == pdTRUE;
   if (barrierLocked) {
     gearShiftInvalidateInputs();
+    ultraResetForCanRecovery();
     const uint8_t preserved = canTxPreservedFreshMaskPure(
         canTxBarrierState.freshMask, invalidatedBusMask, physicalFreshMask);
     canTxBarrierInvalidatePreservePure(canTxBarrierState, preserved);
@@ -50,6 +51,7 @@ static void invalidateCanTxStateInternal(uint8_t invalidatedBusMask) {
     dasAutopilotState4 = 0xFF;
     dasAutoLaneChangeState = 0xFF;
     dasAutoLaneChangeStateValid = false;
+    dasAlcLastActiveMs = 0;
     lastDASStatusMillis = 0;
   }
   if (inv.invalidateGear) {
@@ -115,6 +117,12 @@ static void invalidateCanTxStateInternal(uint8_t invalidatedBusMask) {
   preheatRuntimeResetUnderTxBarrier();
   summonHeartbeatOverrideResetUnderTxBarrier();
 
+  // Invalidate queued and already-dequeued button tokens before clearing
+  // blink state. The final publisher compares the token inside blinkAMux.
+  portENTER_CRITICAL(&s3xyMux);
+  s3xyClearPendingActionsLocked(S3XY_PENDING_CAN_RECOVERY);
+  portEXIT_CRITICAL(&s3xyMux);
+
   // These transient feature requests are inexpensive to restart and are cleared
   // at either controller recovery so they cannot cross a changed CAN epoch.
   portENTER_CRITICAL(&blinkAMux);
@@ -144,9 +152,7 @@ static void invalidateCanTxStateInternal(uint8_t invalidatedBusMask) {
   ulcSnoozeExpireMs = 0;
   portEXIT_CRITICAL(&ulcSnoozeMux);
 
-  portENTER_CRITICAL(&s3xyMux);
-  s3xyClearPendingActionsLocked(S3XY_PENDING_CAN_RECOVERY);
-  portEXIT_CRITICAL(&s3xyMux);
+
 
   portENTER_CRITICAL(&pedalMapMux);
   pedalMapStockValid = false;
@@ -370,7 +376,6 @@ static void p4CanDrainExtra() {
         (uint32_t)((uint32_t)millis() - drainStartMs) >= 1u) break;
     if (p4CanReadFrame(p4CanBusExtra(), &frame) != ESP_OK) break;
     __atomic_store_n(&lastCanFrameMs, (unsigned long)millis(), __ATOMIC_RELAXED);
-    eapNrObserveBusActivity((uint32_t)millis());  // [v11] wake edge -> re-open 0x331 window
     canUsbObserve(frame.bus, frame.can_id & 0x1fffffffUL,
         ((frame.can_id & 0x80000000UL) ? 1 : 0) |
         ((frame.can_id & 0x40000000UL) ? 2 : 0), frame.can_dlc, frame.data);
@@ -378,15 +383,14 @@ static void p4CanDrainExtra() {
     if ((frame.can_id & 0xc0000000UL) != 0) continue;
     preheatRuntimeIngestPhysical(frame.bus, frame.can_id, frame.can_dlc, frame.data);
     const uint32_t fsdEpoch=canTxEpochSnapshot(), fsdMs=(uint32_t)millis();
+    ultraAwayParkObserve(frame.bus,frame.can_id,frame.can_dlc,frame.data,fsdMs);
+    rearBeltObserve(frame.bus,frame.can_id,frame.can_dlc,frame.data,fsdEpoch,fsdMs);
     lightingObserve(frame.bus,frame.can_id,frame.can_dlc,frame.data,fsdEpoch,fsdMs);
     fsdSettingsObserve(frame.bus,frame.can_id,frame.can_dlc,frame.data,fsdEpoch,fsdMs);
     fsdSettingsExtra(frame,fsdEpoch,fsdMs);
     chinaRestoreEcho(frame.bus,frame.can_id,frame.can_dlc,frame.data,fsdEpoch,fsdMs);
     eapNrObserve331(frame.bus,frame.can_id,frame.can_dlc,frame.data,fsdMs);
     sruObserve(frame.bus,frame.can_id,frame.can_dlc,frame.data,fsdEpoch,fsdMs);
-    rearBeltObserve(frame.bus,frame.can_id,frame.can_dlc,frame.data,fsdEpoch,fsdMs);
-    autoParkObserve331(frame.bus,frame.can_id,frame.can_dlc,frame.data,fsdEpoch,fsdMs);
-    autoParkObserveDas(frame.bus,frame.can_id,frame.can_dlc,frame.data,fsdEpoch,fsdMs);
     ultraDriveObserve(frame.bus,frame.can_id,frame.can_dlc,frame.data,fsdEpoch,fsdMs);
     ultraBatteryObserve(frame.bus,frame.can_id,frame.can_dlc,frame.data,fsdMs);
     ultraStrobeObserve(frame.bus,frame.can_id,frame.can_dlc,frame.data,fsdMs);
@@ -468,6 +472,7 @@ static void p4CanServiceNativeStatus(uint8_t bus, bool routeA) {
 static void canTaskNativeA(void* arg) {
   P4CAN_SERIAL_PRINTLN("[CAN A] TWAI task started");
   canTaskDiagnosticsResetPure(canTaskNativeADiagnostics);
+  uint32_t uApLastDelayMs = (uint32_t)millis();
   for (;;) {
     const uint32_t loopStartMs = (uint32_t)millis();
     canTaskNativeAHeartbeatMs = loopStartMs;
@@ -528,11 +533,10 @@ static void canTaskNativeA(void* arg) {
       if ((rxf.can_id & 0xc0000000UL) == 0)
         preheatRuntimeIngestPhysical(rxf.bus, rxf.can_id, rxf.can_dlc, rxf.data);
       if((rxf.can_id&0xc0000000UL)==0){
+        ultraAwayParkObserve(rxf.bus,rxf.can_id,rxf.can_dlc,rxf.data,prefetchedRxMs[bi]);
+        rearBeltObserve(rxf.bus,rxf.can_id,rxf.can_dlc,rxf.data,countryRxEpoch,prefetchedRxMs[bi]);
         lightingObserve(rxf.bus,rxf.can_id,rxf.can_dlc,rxf.data,countryRxEpoch,prefetchedRxMs[bi]);
         sruObserve(rxf.bus,rxf.can_id,rxf.can_dlc,rxf.data,countryRxEpoch,prefetchedRxMs[bi]);
-        rearBeltObserve(rxf.bus,rxf.can_id,rxf.can_dlc,rxf.data,countryRxEpoch,prefetchedRxMs[bi]);
-        autoParkObserve331(rxf.bus,rxf.can_id,rxf.can_dlc,rxf.data,countryRxEpoch,prefetchedRxMs[bi]);
-        autoParkObserveDas(rxf.bus,rxf.can_id,rxf.can_dlc,rxf.data,countryRxEpoch,prefetchedRxMs[bi]);
         ultraDriveObserve(rxf.bus,rxf.can_id,rxf.can_dlc,rxf.data,countryRxEpoch,prefetchedRxMs[bi]);
         ultraBatteryObserve(rxf.bus,rxf.can_id,rxf.can_dlc,rxf.data,prefetchedRxMs[bi]);
         ultraStrobeObserve(rxf.bus,rxf.can_id,rxf.can_dlc,rxf.data,prefetchedRxMs[bi]);
@@ -625,7 +629,18 @@ static void canTaskNativeA(void* arg) {
                                      (uint32_t)millis());
     canTaskDiagnosticsFinishLoopPure(canTaskNativeADiagnostics,
                                      (uint32_t)micros());
-    vTaskDelay(1);
+    if (ultraAwayParkIsActive()) {
+      const uint32_t yNow = (uint32_t)millis();
+      if ((uint32_t)(yNow - uApLastDelayMs) >= 8u) {
+        uApLastDelayMs = yNow;
+        vTaskDelay(1);
+      } else {
+        taskYIELD();
+      }
+    } else {
+      uApLastDelayMs = (uint32_t)millis();
+      vTaskDelay(1);
+    }
   }
 }
 
@@ -744,14 +759,12 @@ static void canTaskTwai(void* arg) {
         const uint32_t r79FrameNowMs = (uint32_t)millis();
         mux1StockClaimed = r79ProcessStockFrame(f, timingMux, r79FrameNowMs);
       }
+      if(!f.extd && !f.rtr) ultraAwayParkObserve(p4CanBusB(),f.identifier,f.data_length_code,f.data,stockRxMs);
+      if(!f.extd && !f.rtr) rearBeltObserve(p4CanBusB(),f.identifier,f.data_length_code,f.data,countryRxEpoch,stockRxMs);
       if(!f.extd && !f.rtr) lightingObserve(p4CanBusB(),f.identifier,f.data_length_code,f.data,countryRxEpoch,stockRxMs);
       if(!f.extd && !f.rtr) chinaRestoreEcho(p4CanBusB(),f.identifier,f.data_length_code,f.data,countryRxEpoch,stockRxMs);
-      eapNrObserveBusActivity(stockRxMs);  // [v11] wake edge -> re-open 0x331 window
       if(!f.extd && !f.rtr) eapNrObserve331(p4CanBusB(),f.identifier,f.data_length_code,f.data,stockRxMs);
       if(!f.extd && !f.rtr) sruObserve(p4CanBusB(),f.identifier,f.data_length_code,f.data,countryRxEpoch,stockRxMs);
-      if(!f.extd && !f.rtr) rearBeltObserve(p4CanBusB(),f.identifier,f.data_length_code,f.data,countryRxEpoch,stockRxMs);
-      if(!f.extd && !f.rtr) autoParkObserve331(p4CanBusB(),f.identifier,f.data_length_code,f.data,countryRxEpoch,stockRxMs);
-      if(!f.extd && !f.rtr) autoParkObserveDas(p4CanBusB(),f.identifier,f.data_length_code,f.data,countryRxEpoch,stockRxMs);
       if(!f.extd && !f.rtr) ultraDriveObserve(p4CanBusB(),f.identifier,f.data_length_code,f.data,countryRxEpoch,stockRxMs);
       if(!f.extd && !f.rtr) ultraBatteryObserve(p4CanBusB(),f.identifier,f.data_length_code,f.data,stockRxMs);
       if(!f.extd && !f.rtr) ultraStrobeObserve(p4CanBusB(),f.identifier,f.data_length_code,f.data,stockRxMs);
@@ -893,12 +906,12 @@ static void canTaskTwai(void* arg) {
                                      (uint32_t)millis());
     r79ServiceCheckpoint();
     eapNrTick();  // High-priority cached 0x331 replay during power-on window
+    rearBeltTick();  // 后排安全带 0x3C2 mux0 注入在 rearBeltObserve() 内完成
     sruTick();    // Infinite-range summon 10 Hz heartbeat while stock 0x3DB is fresh
-    rearBeltTick();    // CAN 0x3C2 mux0 injection happens in rearBeltObserve(); no periodic TX
-    autoParkRefreshReady(); // Autopark readiness gate: P gear + stopped
     ultraDriveTick();  // Pro Kickdown immediate 20 ms preemptive 0x334 burst
     if (activeProfileIsYl()) ultraStrobeTick(); // YL maps BODY to CAN-B
     ultraWinkTick();   // Alternating Left-Right Wink Thank-You blinker sequence
+    ultraAwayParkTick(); // Walk-Away Autopark state machine & non-blocking stock restore
     p4PublishVehicleDiagnosticContext((uint32_t)millis());
     driverWindowLabServiceTick();
     preheatRuntimeTick();

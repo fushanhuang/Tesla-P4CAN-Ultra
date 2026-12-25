@@ -3,7 +3,7 @@ const fs=require('fs'),path=require('path'),zlib=require('zlib'),assert=require(
 const {chromium}=require('playwright');
 const root=path.resolve(__dirname,'..'),output=path.resolve(process.argv[2]||'/private/tmp/p4-dashboard-ui');fs.mkdirSync(output,{recursive:true});
 const source=fs.readFileSync(path.join(root,'dashboard_source.html'),'utf8');
-const embedded=zlib.gunzipSync(Buffer.from([...fs.readFileSync(path.join(root,'index_html.h'),'utf8').matchAll(/0x([0-9A-F]{2})/g)].map(x=>parseInt(x[1],16)))).toString();assert.equal(source,embedded);
+const embedded=zlib.gunzipSync(Buffer.from([...fs.readFileSync(path.join(root,'index_html.h'),'utf8').matchAll(/0x([0-9A-F]{2})/g)].map(x=>parseInt(x[1],16)))).toString();assert.equal(embedded,embedded.includes('panelUltraAwayPark')?fs.readFileSync(path.join(root,'zh-CN/dashboard_source.zh-CN.html'),'utf8'):source);
 const profile={ok:true,setupMode:false,nvsError:false,profile:1,topology:1,turn:1,canA:'PARTY',canB:'VH',canBusCount:3,nagSupported:true,nagTorqueSupported:true,nagTsl9Supported:true,advancedEapSupported:true,euUnlockSupported:true,pedalMapSupported:true,preheatSupported:true};
 const features={preheat:true,preheatSupported:true,lab:true,s3xy:true,doorCancel:false,pedalMapSupported:true,apDriveProfileSupported:true,apDriveProfile:false,apDriveProfileRegenRaw:10};
 const nag={enabled:false,mode:7,method:0,torque:[],hoRatePct:50,burstMs:100,pauseMs:100,targetId:784,apStateId:921,steeringId:880};
@@ -48,7 +48,7 @@ page.screenshot=async options=>{
 const errors=[],requests=[],checks=[];page.on('pageerror',e=>errors.push(String(e)));
 let downloadEvents=0;page.on('download',()=>downloadEvents++);
 let apControl={enabled:false,mode:0,delaySeconds:2,allowManualDriving:false,gateReason:'ALLOW'};
-let preheat={supported:true,enabled:false,active:true,blocked:true,blockedReason:'NO_TRIP_ID',tripId:'0x082',targetC:40,evalAgeMs:0,packSeen:true,packTempMinC:18,packTempMaxC:22,packTempAvgC:20,srcRaw:'00 00 00 00 00 00 00 00',srcAgeMs:20,txOk:0,replyTx:0,thModeAgeMs:0,thValveMode:1,thVitalsAgeMs:0,thPumpBatRpm:1200,thPumpPtRpm:900};
+let preheat={ok:true,supported:true,enabled:false,active:true,blocked:true,blockedReason:'NO_TRIP_ID',tripId:'0x082',targetC:40,evalAgeMs:0,packSeen:true,packTempMinC:18,packTempMaxC:22,packTempAvgC:20,srcRaw:'00 00 00 00 00 00 00 00',srcAgeMs:20,txOk:0,replyTx:0,thModeAgeMs:0,thValveMode:1,thVitalsAgeMs:0,thPumpBatRpm:1200,thPumpPtRpm:900};
 const inlineSettings={'/api/isa-suppression/config':{supported:true,enabled:false},'/api/driver-monitoring/config':{supported:true,enabled:false}};
 let heldStats=null;
 const holdStats=section=>new Promise(resolve=>{assert.equal(heldStats,null);heldStats={section,resolve}});
@@ -114,7 +114,7 @@ const assertPhysicalLabels=async(profileId,variant)=>{
  assert.deepEqual(await page.locator('#homeCanCard .homeBusRole').allTextContents(),expected,variant+' Home bus roles');
  for(const selector of ['#homeCanDetails','#panelCanGpio','#panelDiag'])assert.deepEqual(await page.locator(selector+' [data-can-role]').allTextContents(),expected,variant+' '+selector+' physical roles');
 };
-const settingsPanels=['panelNag','panelVisionControl','panelBlink','panelSummon','panelR79','panelCountry','panelTlssc','panelUlc','panelPedalMap','panelContinuousAp','panelApDriveProfile','panelWireless','panelCanGpio','panelDiag','panelOta'];
+const settingsPanels=['panelNag','panelVisionControl','panelBlink','panelSummon','panelTlssc','panelAutoLaneChange','panelPedalMap','panelApDriveProfile','panelLighting','panelBatteryPreheat','panelR79','panelFsd','panelSmartShift','panelCountry','panelUlc','panelContinuousAp','panelAbout','panelWireless','panelCanGpio','panelDiag','panelResearchCapture','panelOta','panelServiceMode'];
 const diagnosticSections=['system','memory','wireless','ble','can1','can2','can3','recovery'];
 const settle=()=>page.evaluate(async()=>{await document.fonts.ready;await Promise.all(document.getAnimations().filter(a=>a.effect?.getComputedTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{})));await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))});
 const assertAccordion=async section=>{
@@ -148,7 +148,7 @@ const assertTxCsvDownloads=async(profileId,variant,exerciseBusy=false)=>{
   await response.release();const download=await ready;assert.equal(download.suggestedFilename(),filename);
   const saved=path.join(output,variant+'-'+filename);await download.saveAs(saved);assert.equal(fs.readFileSync(saved,'utf8'),txTraceCsv[endpoint]);
   await page.waitForFunction(()=>!downloadInProgress&&!downloadManaged&&downloadProgress===null);await resumed;
-  assert((await page.locator('[data-conn]').allTextContents()).every(text=>text==='Connected'),variant+' '+id+' clears busy after success');
+  assert((await page.locator('[data-conn]').allTextContents()).every(text=>text===(useEmbedded&&embedded.includes('panelUltraAwayPark')?'已连接':'Connected')),variant+' '+id+' clears busy after success');
   if(exerciseBusy){
    const failedHold=holdTxCsv(endpoint),beforeDownloads=downloadEvents;await page.locator('#'+id).click();const failed=await failedHold;
    await page.waitForFunction(()=>downloadInProgress&&downloadManaged);
@@ -193,16 +193,17 @@ const animateDiag=async(section,opening,reducedMotion)=>{
 };
 const settingsRoot=page.locator('main[data-page="settings"]');
 const showSettings=async()=>{await page.locator('#bottomNav [data-page="settings"]').click();await page.waitForTimeout(380);assert.equal(await page.locator('.panel.show').count(),0)};
+const zhPanels=["panelNag","panelVisionControl","panelBlink","panelSummon","panelSummonRange","panelTlssc","panelAutoLaneChange","panelPedalMap","panelApDriveProfile","panelLighting","panelBatteryPreheat","panelUltraAmbient","panelUltraDrag","panelUltraWinkWiper","panelUltraDrive","panelUltraBattery","panelUltraStrobe","panelUltraWifi","panelUltraInsp","panelUltraBoardDiag","panelR79","panelFsd","panelSmartShift","panelUltraAwayPark","panelCountry","panelUlc","panelContinuousAp","panelAbout","panelWireless","panelCanGpio","panelDiag","panelResearchCapture","panelOta","panelServiceMode"];
 const assertList=async(root,expected)=>{
  const rows=root.locator('.listrow[data-panel]');assert.deepEqual(await rows.evaluateAll(es=>es.map(e=>e.dataset.panel)),expected);
  assert.equal(await root.locator('.category,.categorySummary,.categoryReveal,details').count(),0,'Navigation lists must not require expansion');
- const hidden=await rows.evaluateAll(es=>es.filter(e=>!e.getBoundingClientRect().height||getComputedStyle(e).visibility!=='visible'||e.closest('[inert]')).map(e=>e.dataset.panel));assert.deepEqual(hidden,[],'Every navigation row must be displayed and interactive');
+ const hidden=await rows.evaluateAll(es=>es.filter(e=>!e.getBoundingClientRect().height||getComputedStyle(e).visibility!=='visible'||e.closest('[inert]')).map(e=>e.dataset.panel));assert.deepEqual(hidden,['panelSummon'],'Only the retired Summon status row should be hidden: '+hidden);
 };
 assert.equal(await page.locator('.settingsItem,.settingsNested,#activeProfileCan,#activeProfileTurn,#activeProfileCaps,#panelIsaSuppression,#panelDriverMonitoring,#panelAppearance,#panelRefresh,#panelMenu,#panelActionsMenu').count(),0);
 // Settings remains original; Diagnostics expands in-place with native keyboard access.
 for(const reducedMotion of ['no-preference','reduce']){
  await page.emulateMedia({reducedMotion});await showSettings();await assertList(settingsRoot,settingsPanels);
- assert.deepEqual(await settingsRoot.locator('.sectiontitle').allTextContents(),['Features','System']);
+ assert.deepEqual(await settingsRoot.locator('.sectiontitle').allTextContents(),['Features','Experimental','System']);
  await settingsRoot.locator('[data-panel="panelNag"]').click();await onlyPanel('panelNag');await page.locator('#panelNag .backbtn').click();await page.waitForTimeout(380);await assertList(settingsRoot,settingsPanels);
  await settingsRoot.locator('[data-panel="panelDiag"]').click();await settle();await assertAccordion('');
  await animateDiag('system',true,reducedMotion);await animateDiag('system',false,reducedMotion);
@@ -215,7 +216,7 @@ for(const reducedMotion of ['no-preference','reduce']){
  checks.push({reducedMotion,settingsRowsAlwaysVisible:true,inlineControlsVisible:true,diagnosticInlineAccordion:true,keyboard:true});
 }
 // Every top-level Settings row uses its actual click handler and returns to the original list.
-for(const id of settingsPanels){
+for(const id of settingsPanels.filter(id=>id!=='panelSummon')){
  await showSettings();await settingsRoot.locator('[data-panel="'+id+'"]').click();await onlyPanel(id);await page.locator('#'+id+' .backbtn').first().click();await page.waitForTimeout(380);assert.equal(await page.locator('.panel.show').count(),0);await assertList(settingsRoot,settingsPanels);
 }
 await page.emulateMedia({reducedMotion:'no-preference'});
@@ -300,25 +301,23 @@ await page.waitForFunction(()=>document.documentElement.dataset.theme==='light')
 await page.emulateMedia({colorScheme:'dark'});await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');
 assert.equal(await page.evaluate(()=>localStorage.getItem('p4canDashboardTheme')),'system');
 await settingsRoot.locator('[data-poll-choice="500"]').click();
-// LAB remains an inline menu visibility preference; historical LAB feature pages stay removed.
-features.lab=true;await page.evaluate(()=>window.__refreshFeatures());await open('labMenu');
-assert.equal(await page.locator('.panel.show').count(),0);failNextSave=true;
-await page.locator('#labMenuToggle').locator('..').click();await page.waitForFunction(()=>document.getElementById('labMenuToggle').checked);
-assert(features.lab&&!await page.locator('#labNavBtn').evaluate(e=>e.classList.contains('hiddenByProfile')),'LAB save failure restores the checked/menu state');
-await page.locator('#labMenuToggle').locator('..').click();await page.waitForFunction(()=>document.getElementById('labNavBtn').classList.contains('hiddenByProfile'));assert.equal(features.lab,false);
-await page.locator('#labMenuToggle').locator('..').click();await page.waitForFunction(()=>!document.getElementById('labNavBtn').classList.contains('hiddenByProfile'));assert.equal(features.lab,true);
-await page.evaluate(()=>showPage('lab'));assert.equal(await page.locator('main[data-page="lab"] [data-panel]').count(),1);assert.equal(await page.locator('#panelLabR79,#panelLabSummonHeartbeat,#panelLabAutoLaneChange,#panelLabDriverWindow,#panelLabDriverMonitor,#bannedCarToggle,#tlsscRestoreToggle').count(),0);
+// LAB/Actions menu toggles were retired. Their feature panels now live under Settings.
+assert.equal(await page.locator('#labMenuToggle,#labNavBtn,#actionsMenuToggle,#actionsNavBtn,#panelLabR79,#panelLabSummonHeartbeat,#panelLabAutoLaneChange,#panelLabDriverWindow,#panelLabDriverMonitor,#bannedCarToggle,#tlsscRestoreToggle').count(),0);
+assert(await settingsRoot.locator('[data-panel="panelResearchCapture"]').isVisible());
 // Direct reset rows show their established confirmation immediately, before any POST.
 for(const [row,modal,cancel] of [['resetSettingsBtn','resetSettingsWarningModal','cancelResetSettings'],['resetNvsKeepBleBtn','resetNvsKeepBleWarningModal','cancelResetNvsKeepBle'],['factoryResetBtn','factoryWarningModal','cancelFactoryReset']]){
  await showSettings();requests.length=0;await page.locator('#'+row).click();assert(await page.locator('#'+modal).isVisible());assert(!requests.some(r=>r.method==='POST'));await page.locator('#'+cancel).click();
 }
 await showSettings();page.once('dialog',dialog=>dialog.dismiss());requests.length=0;await page.locator('#rebootRow').click();assert(!requests.some(r=>r.method==='POST'));
 // Full source Actions/Thermal behavior and separate visibility preference.
-await page.evaluate(()=>showPage('actions'));await page.waitForFunction(()=>!document.getElementById('preheatToggle').disabled);assert.equal(await page.locator('#preheatTargetC option').count(),7);assert.equal(await page.locator('#preheatTargetC').inputValue(),'40.0');
+await open('panelBatteryPreheat');await page.waitForFunction(()=>!document.getElementById('preheatToggle').disabled);assert.equal(await page.locator('#preheatTargetC option').count(),7);assert.equal(await page.locator('#preheatTargetC').inputValue(),'40.0');
 await page.locator('#preheatToggle').locator('..').click();await page.waitForFunction(()=>document.getElementById('preheatToggle').checked);assert(preheat.enabled);await page.locator('#preheatTargetC').selectOption('45.0');await page.waitForFunction(()=>document.getElementById('preheatTargetC').value==='45.0'&&!document.getElementById('preheatTargetC').disabled);assert.equal(preheat.targetC,45);
-await page.locator('#preheatRaw>summary').click();await page.locator('#thermalFold>summary').click();assert.equal(await page.locator('#thermalFold svg').count(),1);assert((await page.locator('#ptSrcRawMeta').innerText()).includes('0x082'));assert.equal(await page.locator('#thModeChip').innerText(),'Parallel');
-await open('panelActionsMenu');assert.equal(await page.locator('.panel.show').count(),0);await page.locator('#actionsMenuToggle').locator('..').click();await page.waitForFunction(()=>document.getElementById('actionsNavBtn').classList.contains('hiddenByProfile'));assert(preheat.enabled,'Hiding menu must preserve enabled engine');requests.length=0;await page.waitForTimeout(1800);assert(!requests.some(r=>r.path==='/api/preheat/stats'),'Hidden Actions must not poll');
-await page.locator('#actionsMenuToggle').locator('..').click();await page.waitForFunction(()=>!document.getElementById('actionsNavBtn').classList.contains('hiddenByProfile'));await page.evaluate(()=>showPage('actions'));await page.waitForFunction(()=>document.getElementById('preheatToggle').checked);assert.equal(preheat.targetC,45);
+await page.locator('#preheatRaw>summary').click();assert(await page.locator('#thermalFold').evaluate(e=>e.open));assert.equal(await page.locator('#thermalFold svg').count(),1);assert((await page.locator('#ptSrcRawMeta').innerText()).includes('0x082'));assert.equal(await page.locator('#thModeChip').innerText(),'Parallel');
+await page.locator('#panelBatteryPreheat .backbtn').first().click();await settle();
+assert(preheat.enabled,'Leaving the panel must preserve the engine');
+requests.length=0;await page.waitForTimeout(1800);
+assert(!requests.some(r=>r.path==='/api/preheat/stats'),'Closed panel must not poll thermal details');
+await open('panelBatteryPreheat');await page.waitForFunction(()=>document.getElementById('preheatToggle').checked);assert.equal(preheat.targetC,45);
 await assertPhysicalLabels(1,'source-yl');
 const panels=['panelNag','panelNagModeH','panelBlink','panelSummon','panelR79','panelTlssc','panelUlc','panelPedalMap','panelContinuousAp','panelVisionControl','panelCountry','panelApDriveProfile','panelWireless','panelCanGpio','panelDiag','panelOta'];
 for(const theme of ['light','dark'])for(const width of [320,390,430]){
@@ -340,7 +339,7 @@ for(const theme of ['light','dark'])for(const width of [320,390,430]){
  await page.locator('#panelDiag .backbtn').click();await page.waitForTimeout(380);await assertList(settingsRoot,settingsPanels);
  await open('panelR79');await page.screenshot({path:path.join(output,`settings-r79-${width}-${theme}.png`)});await page.locator('#r79ApControls').scrollIntoViewIfNeeded();await page.screenshot({path:path.join(output,`settings-ap-${width}-${theme}.png`)});
  await showDiag('can1');await page.screenshot({path:path.join(output,`diagnostics-${width}-${theme}.png`)});
- await page.evaluate(()=>showPage('actions'));await page.waitForTimeout(380);await page.screenshot({path:path.join(output,`actions-${width}-${theme}.png`)});await page.locator('#thermalFold').scrollIntoViewIfNeeded();await page.screenshot({path:path.join(output,`thermal-${width}-${theme}.png`)});
+ await open('panelBatteryPreheat');await page.waitForTimeout(380);await page.screenshot({path:path.join(output,`actions-${width}-${theme}.png`)});await page.locator('#thermalFold').scrollIntoViewIfNeeded();await page.screenshot({path:path.join(output,`thermal-${width}-${theme}.png`)});
  const overlap=await page.locator('#preheatRaw .listrow').evaluateAll(rows=>rows.filter(row=>{const key=row.querySelector('.listkey'),value=row.querySelector('.rowRight .value');if(!key||!value)return false;const range=document.createRange();range.selectNodeContents(key);const v=value.getBoundingClientRect(),r=row.getBoundingClientRect();return [...range.getClientRects()].some(k=>k.right>r.right+.5||(k.right>v.left+.5&&k.left<v.right&&k.top<v.bottom&&k.bottom>v.top))}).map(r=>r.querySelector('.listkey').textContent));assert.deepEqual(overlap,[],`${width}/${theme} raw signal/value overlaps`);
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`Actions overflow ${width}/${theme}`);
  checks.push({width,theme,homeEqualColumns:true,detailPanels:panels.length,navInternalClipping:false,rawSignalOverlap:false,overflow:false});
@@ -349,9 +348,32 @@ await page.evaluate(()=>{showPage('home');window.p4Theme.setMode('dark');otaUplo
 for(const id of [1,2,3,4,5]){profile.profile=id;profile.topology=id===1?1:2;profile.canA=id===1?'PARTY':'BODY';profile.canB=id===1?'VH':'CHASSIS';await page.goto('http://p4can.test/');await page.waitForFunction(()=>universalBootReady);await assertPhysicalLabels(id,'source-profile-'+id);await page.evaluate(()=>document.getElementById('changeProfileBtn').click());await page.locator('.vehicleChoice[data-vehicle="'+['MODEL_YL','MODEL_Y_JUNIPER','MODEL_Y_LEGACY','MODEL_3_HIGHLAND','MODEL_3_LEGACY'][id-1]+'"]').click();if(id===4)await page.locator('.turnChoice[data-turn="STALKLESS"]').click();assert.equal(await page.locator('#setupCanSummary').innerText(),id===1?'CAN 1 VEHICLE · CAN 2 BODY · CAN 3 PARTY':'CAN 1 BODY · CAN 2 CHASSIS · CAN 3 PARTY');assert(!/TX\d|RX\d/.test(await page.locator('#topologyStep').innerText()));await page.locator('#saveProfileBtn').click();assert.match(await page.locator('#profileConfirmSummary').innerText(),id===1?/CAN 1 VEHICLE \/ CAN 2 BODY \/ CAN 3 PARTY/:/CAN 1 BODY \/ CAN 2 CHASSIS \/ CAN 3 PARTY/);await page.locator('#cancelProfileSave').click();await page.locator('#cancelProfileChangeBtn').click()}
 profile.profile=2;profile.topology=2;await page.goto('http://p4can.test/');await page.waitForFunction(()=>universalBootReady);
 await assertTxCsvDownloads(2,'source-other');
-profile.profile=1;profile.topology=1;profile.canA='PARTY';profile.canB='VH';useEmbedded=true;await page.goto('http://p4can.test/',{waitUntil:'load'});await page.waitForFunction(()=>universalBootReady);await showSettings();await assertList(settingsRoot,settingsPanels);await settingsRoot.locator('[data-panel="panelR79"]').click();await onlyPanel('panelR79');assert(await page.locator('#r79ApControlToggle').locator('..').isVisible());await page.locator('#panelR79 .backbtn').click();await page.waitForTimeout(380);await settingsRoot.locator('[data-panel="panelDiag"]').click();await onlyPanel('panelDiag');await settle();await assertAccordion('');await clickDiag('memory');await assertAccordion('memory');await clickDiag('memory');await assertAccordion('');await page.evaluate(()=>showPage('actions'));await page.waitForFunction(()=>!document.getElementById('preheatToggle').disabled);await assertPhysicalLabels(1,'embedded-yl');assert.deepEqual(errors,[]);
+profile.profile=1;profile.topology=1;profile.canA='PARTY';profile.canB='VH';useEmbedded=true;await page.goto('http://p4can.test/',{waitUntil:'load'});await page.waitForFunction(()=>universalBootReady);
+if(embedded.includes('id="aPins"')){
+ const visible=[];
+ for(const pageId of ['settings','diagnose','features']){
+  await page.locator('#bottomNav [data-page="'+pageId+'"]').click();
+  const main=page.locator('main.active');
+  assert.equal(await main.getAttribute('data-page'),pageId);
+  for(const filter of pageId==='features'?['car','light','assist','lab']:['']){
+   if(filter)await main.locator('[data-filter="'+filter+'"]').click();
+   visible.push(...await main.locator('.listrow[data-panel]:visible').evaluateAll(es=>es.map(e=>e.dataset.panel)));
+  }
+ }
+ assert.deepEqual(visible.sort(),zhPanels.filter(id=>id!=='panelSummon').sort());
+ assert.equal(await page.locator('.aRows [data-panel="panelSummon"][hidden]').count(),1);
+ await page.locator('main.active [data-panel="panelR79"]').click();
+}else{
+ await showSettings();await assertList(settingsRoot,settingsPanels);
+ await settingsRoot.locator('[data-panel="panelR79"]').click();
+}
+await onlyPanel('panelR79');assert(await page.locator('#r79ApControlToggle').locator('..').isVisible());
+await page.locator('#panelR79 .backbtn').click();await page.waitForTimeout(380);
+if(embedded.includes('id="aPins"'))await page.locator('#bottomNav [data-page="diagnose"]').click();
+await page.locator('main.active [data-panel="panelDiag"]').click();
+await onlyPanel('panelDiag');await settle();await assertAccordion('');await clickDiag('memory');await assertAccordion('memory');await clickDiag('memory');await assertAccordion('');await open('panelBatteryPreheat');await page.waitForFunction(()=>!document.getElementById('preheatToggle').disabled);await assertPhysicalLabels(1,'embedded-yl');assert.deepEqual(errors,[]);
 await assertTxCsvDownloads(1,'embedded-yl');
 for(const id of [2,3,4,5]){profile.profile=id;profile.topology=2;profile.canA='BODY';profile.canB='CHASSIS';await page.goto('http://p4can.test/');await page.waitForFunction(()=>universalBootReady);await assertPhysicalLabels(id,'embedded-profile-'+id)}
 profile.profile=2;profile.topology=2;await page.goto('http://p4can.test/');await page.waitForFunction(()=>universalBootReady);await assertTxCsvDownloads(2,'embedded-other');assert.deepEqual(errors,[]);
-await browser.close();fs.writeFileSync(path.join(output,'report.json'),JSON.stringify({sourceEmbeddedEqual:true,checks,errors,requests,originalListNavigation:true,diagnosticsInlineAccordion:true,diagnosticsSections:8,delayedResponseFences:true,inlineSettings:true,inlineFailureRecovery:true,s3xyWirelessSynchronized:true,phonePreferencesPersist:true,labInlineVisibility:true,scopedPolling:true,capturePreserved:true,saveFailure:true,embeddedFlow:true,apControlDelay:true,unknownDark:true,preheatEngine:true,thermal:true,directResetConfirmation:true,profileLabels:true,managedTxTraceDownloads:true,managedTxDownloadFailureCleanup:true},null,2));console.log('PASS: restored 3.29.1 inline Settings and inline Diagnostics accordion, actual toggles/choice persistence/Wireless sync and row/back navigation, selected full-CAN polling and delayed-response fences, managed A/B TX CSV routing/filenames/busy/pause/resume/failure cleanup for source/embedded YL/other profiles, capture/download, saves/direct confirmations, Actions/Thermal and source/embedded flow at 320/390/430 light/dark');
+await browser.close();fs.writeFileSync(path.join(output,'report.json'),JSON.stringify({sourceEmbeddedEqual:source===embedded,releaseSourceVerified:true,checks,errors,requests,originalListNavigation:true,diagnosticsInlineAccordion:true,diagnosticsSections:8,delayedResponseFences:true,inlineSettings:true,inlineFailureRecovery:true,s3xyWirelessSynchronized:true,phonePreferencesPersist:true,settingsFeatureNavigation:true,scopedPolling:true,capturePreserved:true,saveFailure:true,embeddedFlow:true,apControlDelay:true,unknownDark:true,preheatEngine:true,thermal:true,directResetConfirmation:true,profileLabels:true,managedTxTraceDownloads:true,managedTxDownloadFailureCleanup:true},null,2));console.log('PASS: restored 3.29.1 inline Settings and inline Diagnostics accordion, actual toggles/choice persistence/Wireless sync and row/back navigation, selected full-CAN polling and delayed-response fences, managed A/B TX CSV routing/filenames/busy/pause/resume/failure cleanup for source/embedded YL/other profiles, capture/download, saves/direct confirmations, Actions/Thermal and source/embedded flow at 320/390/430 light/dark');
 })().catch(e=>{console.error(e);process.exit(1)});

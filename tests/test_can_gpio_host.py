@@ -10,7 +10,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 web = (ROOT / 'web_api.h').read_text()
-ino = (ROOT / (ROOT.name + '.ino')).read_text()
+ino = next(ROOT.glob('*.ino')).read_text()
 fault = ino[ino.index('  if (!p4CanGpioValid) {'):ino.index('  P4CAN_SERIAL_PRINTLN("Driver-wake')]
 block = web[web.index('// CAN GPIO configuration:'):web.index('// End CAN GPIO configuration.')]
 NVS = r'''
@@ -26,6 +26,7 @@ int nvs_commit(nvs_handle_t);
 void nvs_close(nvs_handle_t);
 '''
 CODE = r'''
+void ultraFastBootInvalidate(){}
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -115,7 +116,8 @@ static BaseType_t xTaskCreatePinnedToCore(void(*task)(void*),const char*name,int
  else{assert(task==s3xyMapperTask&&std::string(name)=="s3xyMap"&&out==&s3xyTaskHandle);++bleStarts;}
  return pdPASS;
 }
-struct{void printf(const char*,const char*){}}Serial;
+struct{void println(const char*){}void printf(const char*,const char*){}}Serial;
+void ultraBoardTempInit(){} void ultraBoardRecordBoot(){} bool p4NetworkPrepare(){return true;}
 static void actualGpioBootBranch(){
 '''+fault+r'''
  ++canInstalls;++canTaskStarts;++bleStarts;
@@ -140,7 +142,7 @@ static void previous(){assert(found&&!wrongType&&bytes==std::vector<uint8_t>(ori
 int main(int argc,char**argv){
  assert(argc==2);const std::string scenario=argv[1];
  bytes.assign(original,original+16);
- if(scenario=="absent"){found=false;namespaceFound=false;assert(p4CanGpioLoadAtBoot());unchanged();httpCanGpioStatus();}
+ if(scenario=="absent"){found=false;namespaceFound=false;assert(p4CanGpioLoadAtBoot());assert(p4CanTxPins[1]==22 && p4CanRxPins[1]==23);httpCanGpioStatus();}
  else if(scenario=="corrupt"||scenario=="oversized"||scenario=="short"||scenario=="empty"||scenario=="wrong-type"){
   if(scenario=="corrupt")bytes[6]^=1;
   if(scenario=="oversized")bytes.resize(100,42);
@@ -242,7 +244,7 @@ with tempfile.TemporaryDirectory() as temp:
         if scenario in ('absent', 'corrupt', 'boot-read-error', 'success', 'expanded', 'factory-reset'):
             assert set(payload) == {'ok', 'valid', 'active', 'saved', 'defaults', 'allowedPins', 'rebootRequired', 'canStopped', 'error'}
             assert payload['ok'] is True
-            assert payload['defaults'] == [{'tx':20,'rx':21},{'tx':50,'rx':49},{'tx':26,'rx':27}]
+            assert payload['defaults'] == [{'tx':20,'rx':21},{'tx':22,'rx':23},{'tx':26,'rx':27}]
             assert payload['allowedPins'] == [pin for pin in range(55) if pin not in {6,14,15,16,17,18,19,24,25,54}]
             if scenario in ('corrupt', 'boot-read-error'):
                 assert payload['valid'] is False and payload['active'] is None and payload['saved'] is None
@@ -270,9 +272,10 @@ common = web[web.index('static void webTask('):web.index('  if (!vehicleProfileS
 for method, handler in [('HTTP_GET', 'httpCanGpioStatus'), ('HTTP_POST', 'httpCanGpioSet')]:
     assert f'server.on("/api/system/can-gpio", {method}, {handler});' in common
 assert ino.index('p4CanGpioLoadAtBoot();') < ino.index('if (vehicleProfileSetupMode || vehicleProfileNvsError)')
+assert ino.index('canUsbLoadMode();') < ino.index('p4CanGpioLoadAtBoot()') < ino.index('ultraFastBootMatches(fb)') < ino.index('const bool ready = p4CanInstall(')
 assert 'wifiApBootStart();' in fault and 'xTaskCreatePinnedToCore(webTask' in fault and 'return;' in fault
 assert 'vehicleProfileSetupMode =' not in fault and 'vehicleProfileNvsError =' not in fault
-assert ino.index(fault) < ino.index('const bool ready = p4CanInstall(') < ino.index('recoveryStartCanTasks()') < ino.index('xTaskCreatePinnedToCore(s3xyMapperTask')
+assert ino.index(fault) < ino.rindex('const bool ready = p4CanInstall(') < ino.index('recoveryStartCanTasks()') < ino.index('xTaskCreatePinnedToCore(s3xyMapperTask')
 
 # Keep inherited CAN policies, routing, timing/waits, HAL/SDK, storage and board
 # configuration protected against the completed immediate base. The exact GPIO
@@ -285,9 +288,11 @@ assert inverse['basePackage'] == 'P4-CAN-Universal-v3.33.0'
 def replace_one(text, old, new=''):
     assert text.count(old) == 1, old
     return text.replace(old, new, 1)
+from ultra_source_contract import verify_ultra_file
 for relative, digest in baseline['files'].items():
-    path = ROOT / (ROOT.name + '.ino') if relative == '@sketch' else ROOT / relative
+    path = next(ROOT.glob('*.ino')) if relative == '@sketch' else ROOT / relative
     data = path.read_bytes()
+    if verify_ultra_file(relative,data):continue
     data = approved_base_bytes(relative, data)
     if relative == 'p4_can.h':
         text = data.decode()
@@ -326,4 +331,4 @@ for relative, digest in baseline['files'].items():
 ''' + fault)
         data = text.encode()
     assert hashlib.sha256(data).hexdigest() == digest, relative + ': changed beyond approved GPIO adapters'
-print(f'PASS: {len(baseline["files"])} v3.31.8 backend source hashes after narrow GPIO-only inverse adapters')
+print(f'PASS: {len(baseline["files"])} backend source hashes (Ultra pins and inherited GPIO adapters)')

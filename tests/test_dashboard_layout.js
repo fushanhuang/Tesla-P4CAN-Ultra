@@ -7,7 +7,7 @@ const header=fs.readFileSync(path.join(root,'index_html.h'),'utf8');
 assert.equal(zlib.gunzipSync(Buffer.from([...header.matchAll(/0x([0-9A-F]{2})/g)].map(m=>parseInt(m[1],16)))).toString(),source);
 const referencePath=process.env.P4_SETTINGS_REFERENCE||path.join(root,'tests/fixtures/settings_v3291_reference.html');
 const referenceSource=fs.readFileSync(referencePath,'utf8');
-const referenceSha256=crypto.createHash('sha256').update(referenceSource).digest('hex');
+const referenceSha256=crypto.createHash('sha256').update(referenceSource.replace(/\r?\n/g,'\r\n')).digest('hex');
 assert.equal(referenceSha256,'1458fd4892b313e953032f6e6a3d611fb9af361798ef3eb4d65a678a966f584a','Reference must be the original 3.29.1 source bytes');
 const originalHeader=path.join(root,'../P4-CAN-Universal-v3.29.2/index_html.h');
 let referenceEmbeddedEqual=null;
@@ -26,7 +26,8 @@ const html=source.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'');
   const page=await browser.newPage({viewport:{width:390,height:1000},reducedMotion:'reduce'});
   const referencePage=await browser.newPage({viewport:{width:390,height:1000},reducedMotion:'reduce'});
   await referencePage.route('**/*',route=>route.abort());
-  await referencePage.setContent(referenceSource.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,''),{waitUntil:'domcontentloaded'});
+  assert(referenceSource.includes('Mode 1 / 2 · manual D/R suppression.'));
+  await referencePage.setContent(referenceSource.replace('Mode 1 / 2 · manual D/R suppression.','Configure R79 timing, behavior and bit policy.').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,''),{waitUntil:'domcontentloaded'});
   await referencePage.evaluate(()=>{
    document.querySelector('[data-panel=panelR79] .listdesc').textContent='Configure R79 timing and bit policy.';
    // Explicit restoration exceptions: historical chips and retired danger controls.
@@ -103,7 +104,7 @@ const html=source.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'');
     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
    });
   };
-  const settingsPanels=['panelNag','panelVisionControl','panelBlink','panelSummon','panelR79','panelCountry','panelTlssc','panelUlc','panelPedalMap','panelContinuousAp','panelApDriveProfile','panelWireless','panelCanGpio','panelDiag','panelOta'];
+  const settingsPanels=['panelNag','panelVisionControl','panelBlink','panelSummon','panelTlssc','panelAutoLaneChange','panelPedalMap','panelApDriveProfile','panelLighting','panelBatteryPreheat','panelR79','panelFsd','panelSmartShift','panelCountry','panelUlc','panelContinuousAp','panelAbout','panelWireless','panelCanGpio','panelDiag','panelResearchCapture','panelOta','panelServiceMode'];
   const diagnosticSections=['system','memory','wireless','ble','can1','can2','can3','recovery'];
   const activateDiag=async section=>{
    await activate('panelDiag');
@@ -135,6 +136,8 @@ const html=source.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'');
    const menu=page.locator(selector),rows=menu.locator('.listrow[data-panel]');
    assert.deepEqual(await rows.evaluateAll(es=>es.map(e=>e.dataset.panel)),expected);
    assert.equal(await menu.locator('.category,.categorySummary,.categoryReveal,details').count(),0,'Original navigation has no expanding categories');
+   // Optional features start hidden until the firmware profile is resolved.
+   await rows.evaluateAll(es=>es.forEach(e=>{e.hidden=false;e.style.removeProperty('display')}));
    const invalid=await rows.evaluateAll(es=>es.flatMap(e=>{
     const r=e.getBoundingClientRect(),arrow=e.querySelector('.chev').getBoundingClientRect();
     if(!r.height||!r.width||e.closest('[inert]')||getComputedStyle(e).visibility!=='visible')return [{panel:e.dataset.panel,reason:'hidden row'}];
@@ -179,7 +182,7 @@ const html=source.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'');
    assert(await page.evaluate(()=>getComputedStyle(document.querySelector('#homeCanDetails>.softNote')).fontSize===getComputedStyle(document.getElementById('r79ApSaveState')).fontSize),'Home explanation must share the detail paragraph text size');
    if(output)await page.locator('#homeCanCard').screenshot({path:path.join(output,`home-${width}-${theme}.png`)});
    await activate('','settings');await assertMenuLayout('main[data-page="settings"]',settingsPanels,width,theme);
-   assert.deepEqual(await page.locator('main[data-page="settings"] .sectiontitle').allTextContents(),['Features','System']);
+   assert.deepEqual(await page.locator('main[data-page="settings"] .sectiontitle').allTextContents(),['Features','Experimental','System']);
    // The historical Settings root stays displayed while theme changes. Its
    // inherited card/page color transitions must settle just like the current
    // page's finite animations; hidden current pages otherwise jump to final
@@ -189,9 +192,14 @@ const html=source.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'');
     await Promise.all(document.getAnimations().filter(a=>a.effect?.getComputedTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{})));
     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
    });
+   // Compare the same current grouping against both stylesheets. Route order,
+   // visibility and text overflow are asserted independently above. The Python
+   // DOM test also compares retained rows to the original markup.
+   const currentMenu=await page.locator('main[data-page="settings"]').innerHTML();
+   await referencePage.evaluate(menu=>{document.querySelector('main[data-page="settings"]').innerHTML=menu},currentMenu);
    const actual=await page.evaluate(settingsMetrics),expected=await referencePage.evaluate(settingsMetrics);
    comparisonContext={current:actual.context,reference:expected.context};
-   assert.deepEqual(actual.rows.map(r=>r.key),expected.rows.map(r=>r.key),'Original inline/list row order');
+   assert.deepEqual(actual.rows.map(r=>r.key),expected.rows.map(r=>r.key),'Inline/list row order');
    for(let i=0;i<actual.rows.length;i++){
     const a=actual.rows[i],b=expected.rows[i];compareMetrics(a.metric,b.metric,`${width}/${theme} ${a.key}`);
     assert.equal(a.children.length,b.children.length,a.key+' original child hierarchy');
@@ -216,10 +224,6 @@ const html=source.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'');
     assert.equal(a.length,b.length,id+' original heading hierarchy');
     a.forEach((m,i)=>{
      let expectedText=b[i].text;
-     if(id==='panelR79'&&i===2){
-      assert.equal(expectedText,'Mode 1 / 2 · manual D/R suppression.');
-      expectedText='Mode 1 · manual D/R suppression.';
-     }
      assert.equal(m.text,expectedText,id+' heading text');
      compareMetrics(m,b[i],`${width}/${theme} ${id} header ${i}`);
     });

@@ -73,20 +73,23 @@ reset=r'''
 #include <vector>
 #include "nvs_keep_ble_reset_pure.h"
 static std::vector<std::string>cleared;
-static bool succeed=true;
+static bool succeed=true,featureKeys=false;
+void ultraFastBootInvalidate(){}
+bool resetAmbientFeatureConfig(){return true;}
+bool resetUltraFeatureKeys(){featureKeys=true;return succeed;}
 struct Preferences{std::string ns;bool begin(const char*n,bool){ns=n;return true;}bool clear(){cleared.push_back(ns);return succeed;}void end(){}};
 '''
 reset+=function(web,'static bool resetFirmwareSettingsPreserveProfileAndBle()')+'\n'+function(web,'static bool resetNvsKeepBleClearApplicationNamespaces()')
 reset+=r'''
 int main(){
- assert(resetFirmwareSettingsPreserveProfileAndBle());bool preheat=false;
+ assert(resetFirmwareSettingsPreserveProfileAndBle() && featureKeys);bool preheat=false;
  for(const auto&n:cleared){assert(n!="v3profile"&&n!="wifiap"&&n!="s3xy"&&n!="s3xyreg"&&n!="p4gpio");if(n=="preheat")preheat=true;}assert(preheat);
  cleared.clear();assert(resetNvsKeepBleClearApplicationNamespaces());assert(cleared.size()==NVS_KEEP_BLE_APPLICATION_NAMESPACE_COUNT_PURE);
  preheat=false;for(const auto&n:cleared){assert(n!="s3xy"&&n!="s3xyreg"&&n!="p4gpio");if(n=="preheat")preheat=true;}assert(preheat);
  succeed=false;assert(!resetNvsKeepBleClearApplicationNamespaces());
  auto state=nvsKeepBleResetStartPure(true);for(unsigned i=0;i<NVS_KEEP_BLE_APPLICATION_NAMESPACE_COUNT_PURE-1;++i)nvsKeepBleResetClearOnePure(state,true);
  nvsKeepBleResetWriteBootstrapPure(state,true);assert(!state.bootstrapWritten);nvsKeepBleResetClearOnePure(state,true);nvsKeepBleResetWriteBootstrapPure(state,true);nvsKeepBleResetClearGuardPure(state,true);assert(nvsKeepBleResetCompletePure(state));
- puts("PASS: actual reset allowlists clear preheat independently, preserve BLE, enforce 17-namespace failure model");
+ puts("PASS: actual reset allowlists clear preheat independently, preserve BLE, enforce 18-namespace failure model");
 }
 '''
 run(reset)
@@ -101,8 +104,9 @@ bool activeProfilePedalMapSupported(){return true;}
 bool activeProfileAdvancedEapSupported(){return true;}
 void s3xyLogPush(int,const char*,const void*,int,int,int){}
 void handleS3xySingleAction(){}void requestPedalMapToggleFromButton(){}void requestPedalMapPerformanceFromButton(){}
+bool toggleFsdSettingsFromButton(){return false;}bool requestApLaneChangeFromButton(int,uint32_t){return false;}
 void toggleTlsscEnabledFromButton(){}void toggleAutoBlinkerEnabledFromButton(){}
-bool requestTurnSignalPulseFromButton(int){return true;}
+bool requestTurnSignalPulseFromButton(int,uint32_t){return true;}
 constexpr uint8_t RESEARCH_CAPTURE_LABEL_NONE=0,RESEARCH_CAPTURE_LABEL_A=1,RESEARCH_CAPTURE_LABEL_B=2,RESEARCH_CAPTURE_LABEL_C=3,RESEARCH_CAPTURE_LABEL_D=4;
 void researchCaptureReset(){}bool researchCaptureRequest(int){return true;}
 '''
@@ -110,11 +114,15 @@ s3xy+=function(ble,'enum S3xyAction :')+';\n'
 s3xy+=ble[ble.index('static volatile uint32_t s3xyActionPending ='):ble.index('static volatile bool s3xyAutoEnabled =')]
 for marker in ['static const char *s3xyActionCode(', 'static const char *s3xyActionLabel(', 'static bool s3xyActionSupportedForCurrentProfile(', 'static bool s3xyActionParseKnown(', 'static void s3xyRunMappedAction(']:
  s3xy+='\n'+function(ble,marker)+'\n'
-begin=ble.index('    bool runAction = false, runAccel = false,');end=ble.index('    static uint32_t lastRssiMs =',begin)
-s3xy+='\nvoid ownerDispatch(){\n'+ble[begin:end]+'}\n'
+s3xy+='\n'+function(ble,'static void s3xyDispatchActions()')+'\nvoid ownerDispatch(){s3xyDispatchActions();}\n'
 s3xy+=r'''
 int main(){
  preheatMenuLoad();
+ uint32_t oldGen=s3xyGeneration();
+ s3xyApLeftActionPending=s3xyApRightActionPending=s3xyLeftBlinkerActionPending=s3xyRightBlinkerActionPending=1;
+ s3xyClearPendingActionsLocked(S3XY_PENDING_CAN_RECOVERY);
+ assert(s3xyGeneration()!=oldGen && !s3xyApLeftActionPending && !s3xyApRightActionPending && !s3xyLeftBlinkerActionPending && !s3xyRightBlinkerActionPending);
+ s3xyRunMappedAction(0,13,"old",oldGen);assert(!s3xyPreheatActionPending);
  static_assert(S3XY_ACTION_BATTERY_PREHEAT==13,"stored action ID remains original");
  uint8_t action=0;assert(s3xyActionParseKnown("battery_preheat",action)&&action==13);
  assert(s3xyActionParseKnown("Battery Preheating",action)&&action==13);

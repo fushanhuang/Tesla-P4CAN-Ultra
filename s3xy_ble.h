@@ -265,6 +265,8 @@ static volatile uint32_t s3xyRightBlinkerActionPending = 0;
 static volatile uint32_t s3xyApRightActionPending = 0;
 static volatile uint32_t s3xyPreheatActionPending = 0;
 
+static uint32_t s3xyActionGeneration=1;
+static uint32_t s3xyGeneration() {return __atomic_load_n(&s3xyActionGeneration,__ATOMIC_ACQUIRE);}
 enum S3xyPendingClearScope : uint8_t {
   S3XY_PENDING_CAN_RECOVERY,
   S3XY_PENDING_ALL
@@ -272,6 +274,9 @@ enum S3xyPendingClearScope : uint8_t {
 
 // Caller must hold s3xyMux; scope preserves each established reset boundary.
 static void s3xyClearPendingActionsLocked(S3xyPendingClearScope scope) {
+  (void)scope;
+  if (!__atomic_add_fetch(&s3xyActionGeneration,1u,__ATOMIC_ACQ_REL))
+    __atomic_add_fetch(&s3xyActionGeneration,1u,__ATOMIC_ACQ_REL);
   s3xyActionPending = 0;
   s3xyAccelActionPending = 0;
   s3xyPerformanceActionPending = 0;
@@ -284,7 +289,7 @@ static void s3xyClearPendingActionsLocked(S3xyPendingClearScope scope) {
   s3xyAutoBlinkerActionPending = 0;
   s3xyFsdActionPending = 0;
   s3xyPreheatActionPending = 0;
-  if (scope == S3XY_PENDING_ALL) {
+  {
     s3xyLeftBlinkerActionPending = 0;
     s3xyApLeftActionPending = 0;
     s3xyRightBlinkerActionPending = 0;
@@ -296,6 +301,8 @@ static volatile bool s3xyAutoEnabled = true;
 static volatile bool s3xyBluetoothEnabled = false;
 static S3xyCommandRequest s3xyCommand = {};
 static TaskHandle_t s3xyTaskHandle = nullptr;
+static TaskHandle_t s3xyActionTaskHandle=nullptr;
+static volatile bool s3xyOtaParked = false;
 static volatile bool s3xyBleInitialized = false;
 static volatile bool s3xyRuntimeStopRequested = false;
 static volatile bool s3xyRuntimeStopping = false;
@@ -314,6 +321,43 @@ static BLEClient *s3xyProbeClient = nullptr;
 // same pointer so runtime shutdown can delete older clients first and let
 // BLEDevice::deinit(false) own the final client without a double free.
 static BLEClient *s3xyLastCreatedClient = nullptr;
+// BLEDevice owns one scanner and deletes its last client during deinit.
+// The two task loops take turns. No SDK call or wait occurs in a spinlock.
+static void ultraAmbBeforeHostStop();
+// All ownership transitions and allocation run under P4BleLease. GATT writes
+// on a connected light use its own task while this claim protects the host.
+static bool uAmbOwnsHost=false;
+static bool ultraAmbLinkUp();
+static BLEClient *p4RetiredClient=nullptr;
+static BLEClient *p4CreateSharedClient(){
+  BLEClient *client=BLEDevice::createClient();
+  // The SDK deletes the last created client on deinit. A retired client
+  // ceases to be SDK-owned only once createClient replaces that pointer.
+  if (client && p4RetiredClient) {delete p4RetiredClient;p4RetiredClient=nullptr;}
+  if (client) s3xyLastCreatedClient=client;
+  return client;
+}
+static bool p4BleHasCapacity(BLEClient *existing=nullptr){
+  if (existing && existing->isConnected()) return true;
+  unsigned links=ultraAmbLinkUp()?1:0;
+  for (const auto &slot:s3xyDevices)
+    if(slot.client && slot.client->isConnected()) ++links;
+  if(s3xyProbeClient && s3xyProbeClient->isConnected()) ++links;
+  return links<CONFIG_BT_NIMBLE_MAX_CONNECTIONS;
+}
+class P4BleLease {
+  SemaphoreHandle_t mutex;
+public:
+  P4BleLease() {
+    static SemaphoreHandle_t shared=xSemaphoreCreateMutex();
+    mutex=shared && xSemaphoreTake(shared,pdMS_TO_TICKS(100))==pdTRUE ? shared : nullptr;
+  }
+  explicit operator bool() const {return mutex!=nullptr;}
+  void release(){if(mutex){xSemaphoreGive(mutex);mutex=nullptr;}}
+  ~P4BleLease(){release();}
+  P4BleLease(const P4BleLease&)=delete;
+  P4BleLease& operator=(const P4BleLease&)=delete;
+};
 static volatile uint32_t s3xyIdentityProbeAttempts = 0;
 static volatile uint32_t s3xyIdentityProbeMatches = 0;
 static volatile uint32_t s3xyIdentityProbeMismatches = 0;
@@ -1148,10 +1192,8 @@ static void s3xyRuntimeRearmAutoReconnect() {
 }
 
 static void s3xyRequestRuntimeStop() {
-  bool initialized;
   portENTER_CRITICAL(&s3xyMux);
   s3xyRuntimeStopRequested = true;
-  initialized = s3xyBleInitialized;
   s3xyCommand.type = S3XY_CMD_NONE;
   s3xyCommand.slot = -1;
   s3xyCommand.address[0] = '\0';
@@ -1168,12 +1210,7 @@ static void s3xyRequestRuntimeStop() {
   }
   portEXIT_CRITICAL(&s3xyMux);
 
-  // Interrupt a blocking discovery/target scan so the mapper can enter its
-  // serialized shutdown path promptly. Deinit itself remains mapper-owned.
-  if (initialized) {
-    BLEScan *scan = BLEDevice::getScan();
-    if (scan) scan->stop();
-  }
+  // Only the owner can stop a scan. A pending shutdown outlives the HTTP wait.
 }
 
 static void s3xySetSlotError(uint8_t slot, const char *msg) {
@@ -1228,13 +1265,15 @@ class S3xyClientCallbacks : public BLEClientCallbacks {
 
 static S3xyClientCallbacks *s3xyClientCallbacks[S3XY_MAX_DEVICES] = {};
 
-static void s3xyRunMappedAction(uint8_t slot, uint8_t action, const char *gesture) {
+static void s3xyRunMappedAction(uint8_t slot, uint8_t action, const char *gesture,
+                                uint32_t generation=s3xyGeneration()) {
   if (action == S3XY_ACTION_NONE) return;
   if (!s3xyActionSupportedForCurrentProfile(action)) {
     s3xyLogPush(S3XY_LOG_INFO, "Mapped action unavailable for current vehicle profile", nullptr, 0, -127, (int8_t)slot);
     return;
   }
   portENTER_CRITICAL(&s3xyMux);
+  if (generation!=s3xyGeneration()) {portEXIT_CRITICAL(&s3xyMux);return;}
   if (action == S3XY_ACTION_NOA_CANCEL) s3xyActionPending++;
   else if (action == S3XY_ACTION_ACCEL_MODE_TOGGLE) s3xyAccelActionPending++;
   else if (action == S3XY_ACTION_PERFORMANCE_MODE) s3xyPerformanceActionPending++;
@@ -1280,6 +1319,7 @@ static void s3xyNotifyCallbackForSlot(uint8_t slot, BLERemoteCharacteristic *chr
     return;
   }
 
+  const uint32_t generation=s3xyGeneration();
   const S3xyNotifyTokensPure tokens = s3xyParseNotifyTokensPure(data, len);
   const bool single = tokens.single;
   const bool dbl = tokens.dbl;
@@ -1312,7 +1352,10 @@ static void s3xyNotifyCallbackForSlot(uint8_t slot, BLERemoteCharacteristic *chr
   rssi = d.rssi;
   portEXIT_CRITICAL(&s3xyMux);
 
-  if (gesture) s3xyRunMappedAction(slot, action, gesture);
+  if (gesture) {
+    s3xyRunMappedAction(slot,action,gesture,generation);
+    if (s3xyActionTaskHandle) xTaskNotifyGive(s3xyActionTaskHandle);
+  }
 
   if (gestureMatches > 1) {
     s3xyLogPush(S3XY_LOG_NOTIFY, "ambiguous button notify", data, len, rssi, (int8_t)slot);
@@ -1589,7 +1632,11 @@ static bool s3xyMapperInit() {
       // No clients or scans exist yet. Unregister before stopping the host;
       // the caller keeps s3xyBleInitialized false on this failure path.
       p4BleSecurityShutdown();
-      BLEDevice::deinit(false);
+      if (!uAmbOwnsHost) {
+        ultraAmbBeforeHostStop();
+        BLEDevice::deinit(false);
+        p4RetiredClient=s3xyLastCreatedClient=nullptr;
+      }
       return false;
     }
   }
@@ -1744,12 +1791,12 @@ static void s3xyRuntimeShutdown() {
   // Delete older clients while the stack is still alive, then leave the final
   // pointer to BLEDevice so repeated OFF/ON cycles do not leak client objects.
   for (uint8_t n = 0; n < clientCount; n++) {
-    if (clients[n] && clients[n] != lastCreated) delete clients[n];
+    if (clients[n] && clients[n]!=lastCreated) delete clients[n];
+    else if (clients[n] && uAmbOwnsHost) p4RetiredClient=clients[n];
   }
 
   portENTER_CRITICAL(&s3xyMux);
   s3xyProbeClient = nullptr;
-  s3xyLastCreatedClient = nullptr;
   for (uint8_t i = 0; i < S3XY_MAX_DEVICES; i++) {
     s3xyDevices[i].client = nullptr;
     s3xyDevices[i].connected = false;
@@ -1768,7 +1815,11 @@ static void s3xyRuntimeShutdown() {
     // impossible. Current Arduino-ESP32 deinit(false) tears down host/controller
     // and resets its initialized flag while preserving reinitialization support.
     p4BleSecurityShutdown();
-    BLEDevice::deinit(false);
+    if (!uAmbOwnsHost) {
+      ultraAmbBeforeHostStop();
+      BLEDevice::deinit(false);
+      p4RetiredClient=s3xyLastCreatedClient=nullptr;
+    }
   }
 
   portENTER_CRITICAL(&s3xyMux);
@@ -1970,9 +2021,9 @@ static int s3xyProbeTargetIdentity() {
   s3xyIdentityProbeAttempts++;
   portEXIT_CRITICAL(&s3xyMux);
 
+  if (!p4BleHasCapacity(s3xyProbeClient)) {s3xyClearTarget();return -1;}
   if (!s3xyProbeClient) {
-    s3xyProbeClient = BLEDevice::createClient();
-    s3xyLastCreatedClient = s3xyProbeClient;
+    s3xyProbeClient = p4CreateSharedClient();
     if (!s3xyProbeClient) {
       s3xyLogPush(S3XY_LOG_ERROR, "identity probe: createClient failed", nullptr, 0, candidateRssi, -1);
       s3xyRejectIdentityCandidate(candidateAddr);
@@ -2155,8 +2206,7 @@ static bool s3xyEnsureClient(uint8_t slot) {
   if (!s3xyBluetoothMasterIsEnabled() || !s3xyBleInitialized) return false;
   if (slot >= S3XY_MAX_DEVICES) return false;
   if (s3xyDevices[slot].client) return true;
-  BLEClient *client = BLEDevice::createClient();
-  s3xyLastCreatedClient = client;
+  BLEClient *client = p4CreateSharedClient();
   if (!client) {
     s3xySetSlotError(slot, "BLEDevice::createClient failed");
     return false;
@@ -2183,6 +2233,10 @@ static bool s3xyConnectSlot(uint8_t slot, bool useDiscoveredAddress) {
 
   if (!useDiscoveredAddress && (!s3xyTarget || !s3xyAddressEquals(s3xyTarget->getAddress().toString().c_str(), address))) {
     s3xySetSlotError(slot, "connect: target scan required");
+    return false;
+  }
+  if (!p4BleHasCapacity(s3xyDevices[slot].client)) {
+    s3xySetSlotError(slot,"等待空闲 BLE 连接");
     return false;
   }
   if (!s3xyEnsureClient(slot)) return false;
@@ -3132,16 +3186,102 @@ static void s3xyRunAutoAttempt(uint8_t triggerSlot) {
               nullptr, 0, -127, (int8_t)connectSlot);
 }
 
+
+// Commands are dispatched outside the radio lease. A blocking scan or a
+// reconnect must never hold a driver's button press until it finishes.
+static void s3xyDispatchActions() {
+    bool runAction = false, runAccel = false, runPerformance = false, runResearchCapture = false, runResearchReset = false;
+    bool runTlsscToggle = false, runAutoBlinkerToggle = false, runFsdToggle=false;
+    bool runApRight = false;
+    bool runApLeft = false;
+    bool runLeftBlinker = false, runRightBlinker = false;
+    bool runPreheatToggle = false;
+    uint8_t researchCaptureLabelSlot = RESEARCH_CAPTURE_LABEL_NONE;
+    portENTER_CRITICAL(&s3xyMux);
+    const uint32_t generation=s3xyGeneration();
+    if (s3xyActionPending > 0) { s3xyActionPending--; runAction = true; }
+    if (s3xyAccelActionPending > 0) { s3xyAccelActionPending--; runAccel = true; }
+    if (s3xyPerformanceActionPending > 0) { s3xyPerformanceActionPending--; runPerformance = true; }
+    if (s3xyResearchCaptureAPending > 0) {
+      s3xyResearchCaptureAPending--; runResearchCapture = true; researchCaptureLabelSlot = RESEARCH_CAPTURE_LABEL_A;
+    } else if (s3xyResearchCaptureBPending > 0) {
+      s3xyResearchCaptureBPending--; runResearchCapture = true; researchCaptureLabelSlot = RESEARCH_CAPTURE_LABEL_B;
+    } else if (s3xyResearchCaptureCPending > 0) {
+      s3xyResearchCaptureCPending--; runResearchCapture = true; researchCaptureLabelSlot = RESEARCH_CAPTURE_LABEL_C;
+    } else if (s3xyResearchCaptureDPending > 0) {
+      s3xyResearchCaptureDPending--; runResearchCapture = true; researchCaptureLabelSlot = RESEARCH_CAPTURE_LABEL_D;
+    }
+    if (s3xyResearchCaptureResetPending > 0) {
+      s3xyResearchCaptureResetPending--; runResearchReset = true;
+    }
+    if (s3xyTlsscActionPending > 0) { s3xyTlsscActionPending--; runTlsscToggle = true; }
+    if (s3xyAutoBlinkerActionPending > 0) { s3xyAutoBlinkerActionPending--; runAutoBlinkerToggle = true; }
+    if (s3xyApLeftActionPending > 0) { s3xyApLeftActionPending--; runApLeft = true; }
+    if (s3xyLeftBlinkerActionPending > 0) { s3xyLeftBlinkerActionPending--; runLeftBlinker = true; }
+    if (s3xyApRightActionPending > 0) { s3xyApRightActionPending--; runApRight = true; }
+    if (s3xyRightBlinkerActionPending > 0) { s3xyRightBlinkerActionPending--; runRightBlinker = true; }
+    if(s3xyFsdActionPending>0){s3xyFsdActionPending--;runFsdToggle=true;}
+    if (s3xyPreheatActionPending > 0) { s3xyPreheatActionPending--; runPreheatToggle = true; }
+    portEXIT_CRITICAL(&s3xyMux);
+    if (generation!=s3xyGeneration()) return;
+    if (runAction) handleS3xySingleAction();
+    if (runAccel) requestPedalMapToggleFromButton();
+    if (runPerformance) requestPedalMapPerformanceFromButton();
+    if (runTlsscToggle) toggleTlsscEnabledFromButton();
+    if (runAutoBlinkerToggle) toggleAutoBlinkerEnabledFromButton();
+    if(runFsdToggle){const bool ok=toggleFsdSettingsFromButton();s3xyLogPush(S3XY_LOG_INFO,ok?"FSD Visualisation toggled":"FSD Visualisation save failed or busy");}
+    if (runApRight && !requestApLaneChangeFromButton(2,generation)) s3xyLogPush(S3XY_LOG_INFO, "AP Right Lane Change unavailable");
+    if (runApLeft && !requestApLaneChangeFromButton(1,generation)) s3xyLogPush(S3XY_LOG_INFO, "AP Left Lane Change unavailable");
+    if (runLeftBlinker && !requestTurnSignalPulseFromButton(1,generation)) s3xyLogPush(S3XY_LOG_INFO, "Left Blinker unavailable");
+    if (runRightBlinker && !requestTurnSignalPulseFromButton(2,generation)) s3xyLogPush(S3XY_LOG_INFO, "Right Blinker unavailable");
+    if (runPreheatToggle) togglePreheatEnabledFromButton();
+    if (runResearchReset) {
+      researchCaptureReset();
+      s3xyLogPush(S3XY_LOG_INFO, "Research Capture Reset · DONE");
+    }
+    if (runResearchCapture) {
+      const bool accepted = researchCaptureRequest(researchCaptureLabelSlot);
+#if S3XY_DIAGNOSTICS_ENABLED
+      String msg = String("Research Capture ") + researchCaptureLabelSlotName(researchCaptureLabelSlot)
+                 + " · " + (accepted ? "STARTED" : "IGNORED");
+      s3xyLogPush(S3XY_LOG_INFO, msg.c_str());
+#else
+      (void)accepted;
+#endif
+    }
+
+}
+
+static void s3xyActionTask(void*) {
+  for (;;) {
+    ulTaskNotifyTake(pdFALSE,pdMS_TO_TICKS(100));
+    if (s3xyBluetoothMasterIsEnabled() && !s3xyRuntimeStopIsPending() &&
+        !canMaintenanceActive()) s3xyDispatchActions();
+  }
+}
+
 static void s3xyMapperTask(void *arg) {
+  if (!s3xyActionTaskHandle &&
+      xTaskCreatePinnedToCore(s3xyActionTask,"s3xyActions",6144,nullptr,2,&s3xyActionTaskHandle,0)!=pdPASS)
+    s3xyActionTaskHandle=nullptr; // low-memory fallback still drains commands
   (void)arg;
   for (;;) {
+    if (canMaintenanceActive()) {
+      __atomic_store_n(&s3xyOtaParked, true, __ATOMIC_RELEASE);
+      vTaskDelay(pdMS_TO_TICKS(100));
+      continue;
+    }
+    __atomic_store_n(&s3xyOtaParked, false, __ATOMIC_RELEASE);
     // Do not reuse/delete SDK scan objects until their host callbacks have drained.
     if (p4BleHostDrainIsPending()) {
       vTaskDelay(pdMS_TO_TICKS(10));
       continue;
     }
+    P4BleLease lease;
+    if (!lease) {vTaskDelay(pdMS_TO_TICKS(10));continue;}
     if (s3xyRuntimeStopIsPending()) {
       s3xyRuntimeShutdown();
+      lease.release();
       vTaskDelete(nullptr);
       return;
     }
@@ -3205,68 +3345,10 @@ static void s3xyMapperTask(void *arg) {
       }
     } else if (s3xyBleInitialized) {
       const int due = s3xyFindDueAutoSlot(millis());
-      if (due >= 0) {
+      if (due >= 0 && p4BleHasCapacity()) {
         if (s3xyCountPendingAuto() >= 2) s3xyRunBatchAutoReconnect();
         else s3xyRunAutoAttempt((uint8_t)due);
       }
-    }
-
-    bool runAction = false, runAccel = false, runPerformance = false, runResearchCapture = false, runResearchReset = false;
-    bool runTlsscToggle = false, runAutoBlinkerToggle = false, runFsdToggle=false;
-    bool runApRight = false;
-    bool runApLeft = false;
-    bool runLeftBlinker = false, runRightBlinker = false;
-    bool runPreheatToggle = false;
-    uint8_t researchCaptureLabelSlot = RESEARCH_CAPTURE_LABEL_NONE;
-    portENTER_CRITICAL(&s3xyMux);
-    if (s3xyActionPending > 0) { s3xyActionPending--; runAction = true; }
-    if (s3xyAccelActionPending > 0) { s3xyAccelActionPending--; runAccel = true; }
-    if (s3xyPerformanceActionPending > 0) { s3xyPerformanceActionPending--; runPerformance = true; }
-    if (s3xyResearchCaptureAPending > 0) {
-      s3xyResearchCaptureAPending--; runResearchCapture = true; researchCaptureLabelSlot = RESEARCH_CAPTURE_LABEL_A;
-    } else if (s3xyResearchCaptureBPending > 0) {
-      s3xyResearchCaptureBPending--; runResearchCapture = true; researchCaptureLabelSlot = RESEARCH_CAPTURE_LABEL_B;
-    } else if (s3xyResearchCaptureCPending > 0) {
-      s3xyResearchCaptureCPending--; runResearchCapture = true; researchCaptureLabelSlot = RESEARCH_CAPTURE_LABEL_C;
-    } else if (s3xyResearchCaptureDPending > 0) {
-      s3xyResearchCaptureDPending--; runResearchCapture = true; researchCaptureLabelSlot = RESEARCH_CAPTURE_LABEL_D;
-    }
-    if (s3xyResearchCaptureResetPending > 0) {
-      s3xyResearchCaptureResetPending--; runResearchReset = true;
-    }
-    if (s3xyTlsscActionPending > 0) { s3xyTlsscActionPending--; runTlsscToggle = true; }
-    if (s3xyAutoBlinkerActionPending > 0) { s3xyAutoBlinkerActionPending--; runAutoBlinkerToggle = true; }
-    if (s3xyApLeftActionPending > 0) { s3xyApLeftActionPending--; runApLeft = true; }
-    if (s3xyLeftBlinkerActionPending > 0) { s3xyLeftBlinkerActionPending--; runLeftBlinker = true; }
-    if (s3xyApRightActionPending > 0) { s3xyApRightActionPending--; runApRight = true; }
-    if (s3xyRightBlinkerActionPending > 0) { s3xyRightBlinkerActionPending--; runRightBlinker = true; }
-    if(s3xyFsdActionPending>0){s3xyFsdActionPending--;runFsdToggle=true;}
-    if (s3xyPreheatActionPending > 0) { s3xyPreheatActionPending--; runPreheatToggle = true; }
-    portEXIT_CRITICAL(&s3xyMux);
-    if (runAction) handleS3xySingleAction();
-    if (runAccel) requestPedalMapToggleFromButton();
-    if (runPerformance) requestPedalMapPerformanceFromButton();
-    if (runTlsscToggle) toggleTlsscEnabledFromButton();
-    if (runAutoBlinkerToggle) toggleAutoBlinkerEnabledFromButton();
-    if(runFsdToggle){const bool ok=toggleFsdSettingsFromButton();s3xyLogPush(S3XY_LOG_INFO,ok?"FSD Visualisation toggled":"FSD Visualisation save failed or busy");}
-    if (runApRight && !requestApLaneChangeFromButton(2)) s3xyLogPush(S3XY_LOG_INFO, "AP Right Lane Change unavailable");
-    if (runApLeft && !requestApLaneChangeFromButton(1)) s3xyLogPush(S3XY_LOG_INFO, "AP Left Lane Change unavailable");
-    if (runLeftBlinker && !requestTurnSignalPulseFromButton(1)) s3xyLogPush(S3XY_LOG_INFO, "Left Blinker unavailable");
-    if (runRightBlinker && !requestTurnSignalPulseFromButton(2)) s3xyLogPush(S3XY_LOG_INFO, "Right Blinker unavailable");
-    if (runPreheatToggle) togglePreheatEnabledFromButton();
-    if (runResearchReset) {
-      researchCaptureReset();
-      s3xyLogPush(S3XY_LOG_INFO, "Research Capture Reset · DONE");
-    }
-    if (runResearchCapture) {
-      const bool accepted = researchCaptureRequest(researchCaptureLabelSlot);
-#if S3XY_DIAGNOSTICS_ENABLED
-      String msg = String("Research Capture ") + researchCaptureLabelSlotName(researchCaptureLabelSlot)
-                 + " · " + (accepted ? "STARTED" : "IGNORED");
-      s3xyLogPush(S3XY_LOG_INFO, msg.c_str());
-#else
-      (void)accepted;
-#endif
     }
 
     static uint32_t lastRssiMs = 0;
@@ -3286,6 +3368,8 @@ static void s3xyMapperTask(void *arg) {
         }
       }
     }
+    lease.release();
+    if (!s3xyActionTaskHandle && !s3xyRuntimeStopIsPending()) s3xyDispatchActions();
     vTaskDelay(pdMS_TO_TICKS(20));
   }
 }

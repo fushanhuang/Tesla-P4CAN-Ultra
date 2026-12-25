@@ -24,6 +24,7 @@ int stateMux=0;bool apKnown=true,dasAutopilotStateValid=true;uint8_t dasAutopilo
 bool r79ApDasFreshLocked(uint32_t){return apKnown;}
 bool dasStateApActivePure(bool valid,uint8_t state){return valid&&state>=3&&state<=6;}
 #define pdMS_TO_TICKS(x) (x)
+bool yl=false;bool activeProfileIsYl(){return yl;}
 #include "fsd_settings.h"
 int main(){
  fsdSettingsEnabled=false;fsdSettingsValues=137;fsdSettingsSuspendAp=true;
@@ -60,6 +61,7 @@ int main(){
  fresh=false;fsdSettingsTransmit(stock,proposed,true,3,100);assert(last[4]==stock.data[4]);fresh=true;
  auto blocked=[&](){int before=sent;fsdSettingsTransmit(stock,stock,false,3,100);assert(sent==before);};
  passive=true;blocked();passive=false;canTxAdministrativeHold=true;blocked();canTxAdministrativeHold=false;
+ yl=true;blocked();yl=false;
  ready=false;blocked();ready=true;admission=false;blocked();admission=true;
  now=201;blocked();now=100;canTxBarrierState.epoch=4;blocked();canTxBarrierState.epoch=3;
  fsdSettingsSuspendAp=true;

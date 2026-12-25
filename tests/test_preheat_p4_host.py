@@ -4,6 +4,8 @@ from pathlib import Path
 import subprocess,tempfile
 ROOT=Path(__file__).resolve().parents[1]
 CODE=r'''
+void eapNrTick(){}void sruTick(){}void ultraDriveTick(){}void ultraStrobeTick(){}
+void ultraWinkTick(){}void ultraAwayParkTick(){}bool activeProfileIsYl(){return false;}
 #include <cassert>
 #include <cstdint>
 #include <cstdio>

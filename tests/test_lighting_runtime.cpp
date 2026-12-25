@@ -25,6 +25,10 @@ int p4CanSendFrame(const CanFrame*f){assert(held);sent.push_back(*f);return txSu
 uint32_t savedConfig=0;bool writeOk=true;
 struct Preferences{bool begin(const char*,bool){return true;}uint32_t getUInt(const char*,uint32_t){return savedConfig;}size_t putUInt(const char*,uint32_t v){if(!writeOk)return 0;savedConfig=v;return 4;}void end(){}};
 #include "runtime_gate_pure.h"
+static bool uStrobeRunning=false, testWipe=false;
+static bool ultraWiperRequested(uint32_t){return testWipe;}
+static unsigned wipeSent=0;
+static void ultraWiperSent(){wipeSent++;}
 #include "lighting/lighting_runtime.h"
 struct String:std::string{using std::string::string;String(std::string s):std::string(s){}int toInt()const{return std::stoi(*this);}};
 struct{std::map<std::string,String> args;int status=0;bool hasArg(const char*k){return args.count(k);}String arg(const char*k){return args[k];}void send(int code,const char*,const String&){status=code;}}server;
@@ -38,6 +42,14 @@ void body(){uint8_t d[8]={0xf1,0x09,0x20,0xa1,0x42,0xa9,0x35,0};d[7]=teslaAdditi
 void pedal(bool pressed,bool hard){uint8_t d[8]={};d[2]=pressed?2:0;d[3]=hard?81:0;lightingObserve(1,0x39d,5,d,3,now);}
 void reset(){lightingState={};sent.clear();now=100;fresh();gateAPActive=true;lightingPermission=false;lightingBrakeMode=0;txSuccess=ready=true;passive=false;activeTurn=0;canTxBarrierState.epoch=3;}
 int main(){
+ reset();testWipe=true;body();lightingService();
+ assert(sent.size()==1 && sent[0].can_id==0x3e9 && (sent[0].data[0]>>4)==0 && wipeSent==1);
+ now+=25;lightingService();assert(sent.size()==1);
+ reset();assert(lightingSettingsSave(false,1));body();pedal(true,false);lightingService();
+ now+=160;fresh();pedal(true,false);lightingService();
+ assert(sent.size()==2 && (sent.back().data[0]>>4)==0 && (sent.back().data[2]&0x40));
+ testWipe=false;now+=20;fresh();body();lightingService();
+ assert((sent.back().data[0]>>4)==15);
  // Permission alone never forces a beam. Body bus only; push toggles inside AP.
  reset();assert(lightingSettingsSave(true,0));body();stalk(0);lightingService();assert(sent.empty());
  stalk(2,0,1);lightingService();assert(!lightingState.run.running&&sent.empty());

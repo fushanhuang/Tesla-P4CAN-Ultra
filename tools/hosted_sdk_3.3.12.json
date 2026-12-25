@@ -1,0 +1,12 @@
+{
+  "C5": {
+    "sdkconfig": "262f42faf880ccefe06790f6da84e49c13162c55da8a1fc75a242ae930897e97",
+    "qio_qspi/include/sdkconfig.h": "70b55a05fbd7342b42dfe6d0305854f95107897eea6b3427ff367ce6eeda8c5e",
+    "lib/libespressif__esp_hosted.a": "89dc28d048cfc4dd8d55494788c2227095f8f2a51525d61cadda50e178780545"
+  },
+  "C6": {
+    "sdkconfig": "9c776200408fa46d17d8b3e18d89328059d2d6ebcc52d4a0e296bcf9f15205f0",
+    "qio_qspi/include/sdkconfig.h": "d22029ff6e5870ca70f5e3065f3e9cd2e99c2c05ad0dbb73fb848189e063cd2b",
+    "lib/libespressif__esp_hosted.a": "7cf0e7dae11811399e611c0d48d1888cf3d45819376d2bcb7fc5711576e75923"
+  }
+}

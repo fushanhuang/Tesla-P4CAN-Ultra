@@ -158,7 +158,9 @@ static void rearBeltObserve(uint8_t bus, uint32_t id, uint8_t dlc,
   urbRx++;
   portEXIT_CRITICAL(&urbMux);
 
-  if (!enabled || activeProfileIsYl()) return;
+  // 上游 v3.48.x 离车泊入（ultra_away_park.h）也会伪装 0x3C2 在座/安全带位，
+  // 激活期间必须让位，避免两处对同一帧读改写互相打架。
+  if (!enabled || activeProfileIsYl() || ultraAwayParkIsActive()) return;
 
   uint8_t patched[URB_DLC];
   memcpy(patched, data, URB_DLC);
@@ -179,7 +181,10 @@ static void rearBeltObserve(uint8_t bus, uint32_t id, uint8_t dlc,
   }
   bool sent = false;
   do {
-    if (canTxAdministrativeHold || canUsbPassive() || !p4CanAllRunning()) break;
+    // [v17] 与上游 v3.48.0 chinaRestoreEcho 一致：只要求 BODY 在线，
+    // 不被 P 挡部分唤醒时休眠的 PARTY 总线阻塞。
+    if (canTxAdministrativeHold || canUsbPassive() ||
+        !p4CanHandles[P4_BODY] || !p4CanOnline[P4_BODY]) break;
     if (epoch == 0u || epoch != canTxBarrierState.epoch) break;
     if ((uint32_t)((uint32_t)millis() - ms) > 100u) break;
     if (bus == p4CanBusB() && !twaiNonSummonAdmissionOpen()) break;

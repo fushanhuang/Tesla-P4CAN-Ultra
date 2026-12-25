@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import hashlib
 from diagnostic_inverse import approved_base_bytes
+from ultra_source_contract import verify_ultra_file,manifest
 import json
 import re
 import subprocess
@@ -171,9 +172,11 @@ class SecurityHost(unittest.TestCase):
 
  def test_package_identity_and_preserved_base_runtime(self):
   version=ROOT.name.replace('P4-CAN-Universal-','',1)
-  sketch=ROOT/(ROOT.name+'.ino')
+  sketch=next(ROOT.glob('*.ino'))
   actual=re.search(r'^#define FW_VERSION "([^"\n]+)"',sketch.read_text(),re.M).group(1)
-  self.assertEqual(actual,version)
+  if sketch.stem=='Tesla-P4CAN-Ultra':
+   self.assertEqual(actual,manifest['version'])
+  else:self.assertEqual(actual,version)
   baseline=json.loads((ROOT/'SOURCE_BASELINE.json').read_text())
   self.assertEqual(baseline['basePackage'],'P4-CAN-Universal-v3.30.1')
   # This diagnostic patch intentionally adds transport/guard/web observations.
@@ -184,6 +187,7 @@ class SecurityHost(unittest.TestCase):
              and relative not in observed]
   self.assertGreater(len(protected),40)
   for relative in protected:
+   if verify_ultra_file(relative,(ROOT/relative).read_bytes()):continue
    data=approved_base_bytes(relative,(ROOT/relative).read_bytes())
    if relative == 'pin_config.h':
     # Retain all unrelated board/network definitions byte-for-byte.

@@ -33,15 +33,16 @@ static bool canUsbSaveMode(bool passive) {
   if (ok) ultraFastBootInvalidate();
   return ok;
 }
+// Missing legacy keys use the documented default. Read faults never enable TX.
 static void canUsbLoadMode() {
-  Preferences prefs;
-  // Failed configuration access chooses hardware listen-only until repaired.
-  bool passive = true;
-  if (prefs.begin("usblog", false)) {
-    passive = prefs.isKey("passive") ? prefs.getBool("passive", true) : false;
+  CheckedPreferences prefs;
+  bool passive=true;
+  if (prefs.begin("usblog",true)) {
+    const uint8_t raw=prefs.getUChar("passive",0);
+    passive=!prefs.ok() || raw!=0;
     prefs.end();
   }
-  __atomic_store_n(&canUsbPassiveMode, passive, __ATOMIC_RELEASE);
+  __atomic_store_n(&canUsbPassiveMode,passive,__ATOMIC_RELEASE);
 }
 
 static void canUsbObserve(uint8_t bus, uint32_t id, uint8_t flags,

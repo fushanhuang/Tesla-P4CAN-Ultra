@@ -3,8 +3,8 @@
 面向 **微雪 ESP32-P4-WIFI6-DB（ESP32-P4 + ESP32-C5）** 的三路 CAN 特斯拉辅助驾驶固件，中文面板，开发者 **huangye**。
 
 - 仓库：`https://github.com/fushanhuang/Tesla-P4CAN-Ultra`
-- 上游基线：`v3.47.0-Ultra`，基于 `P4can-universal-unlock`（GPL-3.0）深度强化
-- 当前版本：`v3.47.0-Ultra+hy-v15-huangye-zhCN-C5`
+- 上游基线：`v3.48.7-Ultra`（2026-12-24），基于 `P4can-universal-unlock`（GPL-3.0）深度强化
+- 当前版本：`v3.48.7-Ultra+hy-v17-huangye-zhCN-C5`
 
 ## 硬件与接线
 
@@ -20,11 +20,12 @@
 
 ## 已实现功能
 
-- EAP 免重启：`0x331` 缓存帧抢发 + 唤醒边沿重开窗（`eap_anti_restart.h`，面板显示唤醒补发次数）
-- NAG 扭矩免打扰：AP 激活即生效，去掉上游 15 秒启动硬延迟（v12）
-- 后排安全带提醒屏蔽：`0x3C2 mux0` 占用位 CAN 本地注入（v09）
-- 固定 WiFi AP 名：按 P4 efuse MAC 尾两字节生成（如 `P4-CAN-DE46` / `P4-CAN-DE63`，默认密码 `12345678`）
-- 服务模式、TLSSC、NOA、SmartShift、离车泊入、召唤、灯光、氛围灯、中文 CAN 抓包等完整 Ultra 功能
+- EAP 免重启（上游 v3.48.0 / v3.48.5 加固）：根治非递归互斥锁重入导致的 `epoch=0` 静默拒发；P 挡部分唤醒不再阻塞 `0x331` 回显；12V 常电休眠防唤醒（冷启动盲发上限 10 s，休眠 ≥6 s 后须 2.5 s 内连续 ≥2 帧原厂 `0x331` 确认真唤醒）；`/api/service-mode/stats` 提供 `gate/gateName` 诊断
+- NAG 扭矩免打扰：AP 激活即生效，去掉上游 15 秒启动硬延迟（v12），并保留上游 v3.48.7 自动变道期暂停防退出 AP
+- 后排安全带提醒屏蔽：`0x3C2 mux0` 占用位 CAN 本地注入（v09），离车泊入激活时自动让位
+- 固定 WiFi AP 名：按 P4 efuse MAC 尾两字节生成（如 `P4-CAN-DE46` / `P4-CAN-DE63`，默认密码 `12345678`），消除 C5 默认热点窗口（v10）
+- 服务模式、TLSSC、NOA、SmartShift、离车自动泊入（Walk-Away Autopark）、无限距离召唤、灯光、氛围灯、中文 CAN 抓包等完整 Ultra 功能
+- 面板「关于」与「固件更新」页直接显示完整版本号、开发者与仓库地址
 - Mode H 停车保护、CAN 冷启动恢复与黑匣子诊断
 - 面板「关于」与「固件更新」页直接显示完整版本号、开发者与仓库地址
 
@@ -32,9 +33,9 @@
 
 每次构建同时产出两份文件，文件名均带完整版本号：
 
-- `Tesla-P4CAN-Ultra-v3.47.0-Ultra+hy-vNN-huangye-zhCN-C5.FULLFLASH.merged.bin`
+- `Tesla-P4CAN-Ultra-v3.48.7-Ultra+hy-vNN-huangye-zhCN-C5.FULLFLASH.merged.bin`
   32 MB 整片镜像，USB 串口整片刷入（`esptool --chip esp32p4 --port COMx --baud 921600 write-flash 0x0 <file>`）
-- `Tesla-P4CAN-Ultra-v3.47.0-Ultra+hy-vNN-huangye-zhCN-C5.OTA.bin`
+- `Tesla-P4CAN-Ultra-v3.48.7-Ultra+hy-vNN-huangye-zhCN-C5.OTA.bin`
   应用分区镜像，连板子 WiFi 进面板「设置 → 固件更新」上传，**不要传 merged.bin**
 
 刷入后可在三处读到完全一致的完整版本串：启动串口 115200 横幅、面板「关于」页与「固件更新」页、`/api/system/stats?section=system`。

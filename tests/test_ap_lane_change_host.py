@@ -1,6 +1,6 @@
 """Host checks for AP S3XY commands using production queue and legacy encoder."""
 from pathlib import Path
-import subprocess,tempfile
+import subprocess,tempfile,os
 root=Path(__file__).resolve().parents[1]
 s=(root/'vehicle_logic.h').read_text(encoding='utf8')
 a=s.index('static bool blinkerLegacyStartLocked(');start=s.index('{',a);i=start+1;depth=1
@@ -39,6 +39,6 @@ int main(){
 '''
 with tempfile.TemporaryDirectory() as tmp:
  p=Path(tmp)/'test.cpp';p.write_text(source);exe=Path(tmp)/'test'
- subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-I',str(root),str(p),'-o',str(exe)],check=True)
+ subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-Wno-unused-const-variable','-fsanitize='+os.environ.get('P4_SANITIZERS','address,undefined'),'-I',str(root),str(p),'-o',str(exe)],check=True)
  subprocess.run([str(exe)],check=True)
 print('PASS: AP left/right raw values, single consumption, legacy encoding, normal Auto/S3XY values, expiry and physical-stalk priority')

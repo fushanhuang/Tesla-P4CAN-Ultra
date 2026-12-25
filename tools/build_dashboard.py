@@ -1,14 +1,20 @@
 """Build the editable dashboard as deterministic embedded gzip bytes."""
 from pathlib import Path
 import gzip
+import argparse
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'dashboard_source.html'
+SOURCE = ROOT / 'zh-CN/dashboard_source.zh-CN.html'
+if not SOURCE.is_file():
+    SOURCE = ROOT / 'dashboard_source.html'
 HEADER = ROOT / 'index_html.h'
 
 
 def main():
-    source = SOURCE.read_bytes()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--language',choices=['en','zh-CN'],default='zh-CN')
+    selected = ROOT / 'dashboard_source.html' if parser.parse_args().language=='en' else SOURCE
+    source = selected.read_bytes()
     data = gzip.compress(source, mtime=0)
     lines = [', '.join(f'0x{x:02X}' for x in data[i:i + 16]) for i in range(0, len(data), 16)]
     content = ('#pragma once\n#include <Arduino.h>\n'

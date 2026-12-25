@@ -6,7 +6,7 @@ ROOT=Path(__file__).resolve().parents[1]
 s=(ROOT/'can_runtime.h').read_text()
 functions='\n'.join(source_block(s[s.rfind(n):],n) for n in ('static void p4CanServiceNativeStatus(', 'static bool recoveryNativeAColdInit('))
 # Compile actual startup decision after per-controller installation.
-ino=(ROOT/(ROOT.name+'.ino')).read_text()
+ino=next(ROOT.glob('*.ino')).read_text()
 a=ino.index('  nativeAReady = p4CanOnline[p4CanBusA()];')
 b=ino.index('  canTwaiResetErrorAlertWindow();',a)
 boot='static void bootDecision(){\n'+ino[a:b]+'\n}\n'

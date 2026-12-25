@@ -22,7 +22,7 @@ static_assert(SOC_GPIO_PIN_COUNT == P4_CAN_GPIO_COUNT &&
 static constexpr size_t P4_CAN_GPIO_RECORD_SIZE = 16;
 
 static inline P4CanGpioMap p4CanGpioDefaultsPure() {
-  return {{20, 22, 26}, {21, 23, 27}};
+  return {{CAN_BODY_TX, CAN_CHASSIS_TX, CAN_PARTY_TX}, {CAN_BODY_RX, CAN_CHASSIS_RX, CAN_PARTY_RX}};
 }
 static inline bool p4CanGpioPinAllowedPure(unsigned pin) {
   if (pin >= P4_CAN_GPIO_COUNT) return false;

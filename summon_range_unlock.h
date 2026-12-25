@@ -34,6 +34,7 @@
 #define SRU_HEARTBEAT_MS      100u
 
 static portMUX_TYPE sruMux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t sruCarEpoch=0,sruStockEpoch=0;
 static volatile bool     sruEnabled = false;
 static uint8_t           sruCarRaw[8] = {};
 static uint8_t           sruStockRaw[8] = {};
@@ -77,6 +78,7 @@ static bool sruSetEnabled(bool on) {
   if (saved) {
     portENTER_CRITICAL(&sruMux);
     sruEnabled = on;
+    sruCarValid=sruStockValid=false; sruStockEpoch=sruCarEpoch=0;
     portEXIT_CRITICAL(&sruMux);
   }
   xSemaphoreGive(canTxBarrierMutex);
@@ -114,6 +116,22 @@ static inline void sruBuildPatched3db(uint8_t out[8], const uint8_t stock[8], co
   out[7] = (uint8_t)((stock[7] & 0xFEu) | (car[7] & 0x01u));
 }
 
+// Direct P4_CHASSIS TX helper: Standard 3/Y Summon lives entirely on CHASSIS
+// CAN and must NOT be blocked when PARTY CAN is still asleep during remote wake.
+static esp_err_t sruTransmitChassisDirect(const uint8_t payload[8], TickType_t txWait) {
+  if (!p4CanHandles[P4_CHASSIS] || !p4CanOnline[P4_CHASSIS]) return ESP_ERR_INVALID_STATE;
+  twai_message_t f = {};
+  f.identifier = 0x3DBu;
+  f.extd = 0;
+  f.rtr = 0;
+  f.data_length_code = 8u;
+  memcpy(f.data, payload, 8u);
+  const esp_err_t err = twai_transmit_v2(p4CanHandles[P4_CHASSIS], &f, txWait);
+  if (err == ESP_OK) __atomic_add_fetch(&p4CanTxAccepted[P4_CHASSIS], 1U, __ATOMIC_RELAXED);
+  else __atomic_add_fetch(&p4CanTxRejected[P4_CHASSIS], 1U, __ATOMIC_RELAXED);
+  return err;
+}
+
 static void sruObserve(uint8_t bus, uint32_t id, uint8_t dlc,
                        const uint8_t *data, uint32_t epoch, uint32_t ms) {
   // UI_locationStatus (0x309), UI_phoneLocationStatus (0x3DB), and target (0x3DC)
@@ -130,7 +148,7 @@ static void sruObserve(uint8_t bus, uint32_t id, uint8_t dlc,
         lon < -180000000 || lon > 180000000) return;
     portENTER_CRITICAL(&sruMux);
     memcpy(sruCarRaw, data, 8);
-    sruCarMs = stamp;
+    sruCarEpoch=epoch; sruCarMs = stamp;
     sruCarValid = true;
     sruRx309++;
     portEXIT_CRITICAL(&sruMux);
@@ -154,11 +172,11 @@ static void sruObserve(uint8_t bus, uint32_t id, uint8_t dlc,
   portENTER_CRITICAL(&sruMux);
   memcpy(sruStockRaw, data, 8);
   sruStockBus = bus;
-  sruStockMs = stamp;
+  sruStockEpoch=epoch; sruStockMs = stamp;
   sruStockValid = true;
   sruRx3db++;
   enabled = sruEnabled;
-  carValid = sruCarValid;
+  carValid = sruCarValid && sruCarEpoch==epoch;
   carMs = sruCarMs;
   if (carValid) memcpy(carCopy, sruCarRaw, 8);
   portEXIT_CRITICAL(&sruMux);
@@ -168,19 +186,17 @@ static void sruObserve(uint8_t bus, uint32_t id, uint8_t dlc,
     sruSkipped++;
     return;
   }
-  if (!canTxBarrierMutex || xSemaphoreTake(canTxBarrierMutex, 0) != pdTRUE) {
+  if (!canTxBarrierMutex || xSemaphoreTake(canTxBarrierMutex, pdMS_TO_TICKS(1)) != pdTRUE) {
     sruSkipped++;
     return;
   }
-  if (!canTxAdministrativeHold && !canUsbPassive() && p4CanAllRunning() &&
-      epoch != 0u && epoch == canTxBarrierState.epoch &&
+  if (!canTxAdministrativeHold && !canUsbPassive() &&
+      p4CanHandles[P4_CHASSIS] && p4CanOnline[P4_CHASSIS] &&
+      epoch != 0u && epoch == canTxBarrierState.epoch && sruEnabled && sruStockValid && sruCarValid &&
       (bus != p4CanBusB() || twaiNonSummonAdmissionOpen())) {
-    CanFrame out = {};
-    out.bus = bus;
-    out.can_id = 0x3DBu;
-    out.can_dlc = 8u;
-    sruBuildPatched3db(out.data, data, carCopy);
-    const esp_err_t err = p4CanSendFrame(&out);
+    uint8_t patched[8] = {};
+    sruBuildPatched3db(patched, data, carCopy);
+    const esp_err_t err = sruTransmitChassisDirect(patched, pdMS_TO_TICKS(1));
     if (err == ESP_OK) {
       sruModified++;
       sruLastTxMs = (uint32_t)millis();
@@ -198,7 +214,8 @@ static void sruTick() {
   if (activeProfileIsYl()) return;
   portENTER_CRITICAL(&sruMux);
   const bool enabled = sruEnabled;
-  const bool carValid = sruCarValid;
+  const uint32_t epoch=sruCarEpoch;
+  const bool carValid = sruCarValid && epoch && epoch==sruStockEpoch;
   const bool stockValid = sruStockValid;
   const uint32_t carMs = sruCarMs;
   const uint32_t stockMs = sruStockMs;
@@ -214,17 +231,14 @@ static void sruTick() {
   if ((uint32_t)(now - carMs) > SRU_CAR_FRESH_MS) return;
   if (sruLastTxMs && (uint32_t)(now - sruLastTxMs) < SRU_HEARTBEAT_MS) return;
 
-  if (!canTxBarrierMutex || xSemaphoreTake(canTxBarrierMutex, 0) != pdTRUE) return;
-  const uint32_t epoch = canTxEpochSnapshot();
-  if (!canTxAdministrativeHold && !canUsbPassive() && p4CanAllRunning() &&
-      epoch != 0u && epoch == canTxBarrierState.epoch &&
+  if (!canTxBarrierMutex || xSemaphoreTake(canTxBarrierMutex, pdMS_TO_TICKS(1)) != pdTRUE) return;
+  if (!canTxAdministrativeHold && !canUsbPassive() &&
+      p4CanHandles[P4_CHASSIS] && p4CanOnline[P4_CHASSIS] &&
+      canTxBarrierState.epoch == epoch && sruEnabled && sruStockValid && sruCarValid &&
       (bus != p4CanBusB() || twaiNonSummonAdmissionOpen())) {
-    CanFrame out = {};
-    out.bus = bus;
-    out.can_id = 0x3DBu;
-    out.can_dlc = 8u;
-    sruBuildPatched3db(out.data, stockCopy, carCopy);
-    const esp_err_t err = p4CanSendFrame(&out);
+    uint8_t patched[8] = {};
+    sruBuildPatched3db(patched, stockCopy, carCopy);
+    const esp_err_t err = sruTransmitChassisDirect(patched, pdMS_TO_TICKS(1));
     if (err == ESP_OK) {
       sruHeartbeat++;
       sruLastTxMs = now ? now : 1u;

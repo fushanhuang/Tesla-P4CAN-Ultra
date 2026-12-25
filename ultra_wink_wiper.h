@@ -44,6 +44,9 @@ static volatile uint8_t  uWinkLastDir = 0;      // 0=none, 1=left, 2=right
 static volatile uint32_t uWinkNextMs = 0;
 static volatile uint32_t uWinkToken = 1000;
 static volatile uint32_t uWinkTriggered = 0;
+static uint32_t uWinkRejected=0;
+static uint8_t  uWinkRetries=0;
+static uint32_t uWinkAcceptedToken=0, uWinkAcceptedMs=0;
 
 // AP Auto-Wiper Off state (0x3E9 DAS_bodyControls)
 static volatile bool     uWiperOffEnabled = false;
@@ -51,8 +54,6 @@ static volatile bool     uWiperAlways = false;   // false=only in AP, true=alway
 static volatile uint8_t  uWiperLastReq = 0;
 static volatile uint32_t uWiperSuppressed = 0;
 static volatile uint32_t uWiperManualPauseUntilMs = 0;
-static volatile uint32_t uWiperLastTxMs = 0;
-static uint8_t           uWiperLastTx[8] = {};
 
 static void ultraWinkWiperLoad() {
   Preferences p;
@@ -89,12 +90,15 @@ static bool ultraWinkSaveConfig(uint8_t cycles, uint16_t stepMs) {
   return ok;
 }
 
+static void ultraWinkStop();
 static void ultraWinkStart() {
+  if (canUsbPassive() || canTxAdministrativeHold || uWinkRunning) return;
   const uint32_t now = (uint32_t)millis();
   portENTER_CRITICAL(&ultraWwMux);
   uWinkTotalSteps = (uint8_t)(uWinkCycles * 2u); // L, R, L, R... + 1 final cancel step
   uWinkStepIdx = 0;
   uWinkLastDir = 0;
+  uWinkRetries = 0;
   uWinkNextMs = now;
   uWinkRunning = true;
   uWinkTriggered++;
@@ -104,6 +108,23 @@ static void ultraWinkStart() {
 static void ultraWinkStop() {
   portENTER_CRITICAL(&ultraWwMux);
   uWinkRunning = false;
+  ++uWinkToken;
+  // Only retract a pending request still owned by this sequence.
+  portENTER_CRITICAL(&blinkAMux);
+  if (uWinkAcceptedToken && blinkLegacyWinkOwner==uWinkAcceptedToken &&
+      oneShotSource==BLINKER_TX_SOURCE_S3XY_PURE) {
+    blinkerTxCancelLegacyLocked();
+    blinkLegacyWinkOwner=0;
+  }
+  auto &r=blinkerTxRequestState;
+  if (uWinkAcceptedToken && r.pendingSource==BLINKER_TX_SOURCE_S3XY_PURE &&
+      r.requestedMs==uWinkAcceptedMs &&
+      r.lastToken[BLINKER_TX_SOURCE_S3XY_PURE-BLINKER_TX_SOURCE_AUTO_PURE]==uWinkAcceptedToken) {
+    r.pendingDir=0;r.pendingSource=BLINKER_TX_SOURCE_NONE_PURE;r.requestedMs=0;
+  }
+  portEXIT_CRITICAL(&blinkAMux);
+  uWinkAcceptedToken=0;
+  uWinkRetries=0;
   portEXIT_CRITICAL(&ultraWwMux);
 }
 
@@ -142,87 +163,80 @@ static void ultraWinkWiperObserve(uint8_t bus, uint32_t id, uint8_t dlc,
     return;
   }
 
-  // 0x3E9 DAS_bodyControls: suppress DAS_wiperSpeed (byte0 bits 7..4) in AP
-  if (id == 0x3E9u && dlc == 8u) {
-    if (data[7] != teslaAdditiveChecksumPure(0x3E9u, data)) return;
+  if (id==0x3e9u && dlc==8 && data[7]==teslaAdditiveChecksumPure(id,data)) {
     portENTER_CRITICAL(&ultraWwMux);
-    const bool isEcho = (uWiperLastTxMs != 0 && (uint32_t)(ms - uWiperLastTxMs) <= 120u &&
-                         memcmp(data, uWiperLastTx, 6) == 0);
-    const bool en = uWiperOffEnabled;
-    const bool all = uWiperAlways;
-    const bool paused = (uWiperManualPauseUntilMs != 0 && (int32_t)(uWiperManualPauseUntilMs - ms) > 0);
+    uWiperLastReq=data[0]>>4;
     portEXIT_CRITICAL(&ultraWwMux);
-    if (isEcho) return;
-
-    const uint8_t reqSpeed = (uint8_t)((data[0] >> 4) & 0x0Fu);
-    uWiperLastReq = reqSpeed;
-    if (!en || paused || reqSpeed == 0u) return;
-
-    portENTER_CRITICAL(&stateMux);
-    const bool apOn = gateAPActive;
-    portEXIT_CRITICAL(&stateMux);
-    if (!all && !apOn) return;
-
-    if (!canTxBarrierMutex || xSemaphoreTake(canTxBarrierMutex, 0) != pdTRUE) return;
-    if (!canTxAdministrativeHold && !canUsbPassive() && p4CanAllRunning() &&
-        epoch != 0u && epoch == canTxBarrierState.epoch &&
-        (P4_BODY != p4CanBusB() || twaiNonSummonAdmissionOpen())) {
-      CanFrame out = {};
-      out.bus = P4_BODY;
-      out.can_id = 0x3E9u;
-      out.can_dlc = 8u;
-      memcpy(out.data, data, 8);
-      out.data[0] = (uint8_t)(data[0] & 0x0Fu); // clear DAS_wiperSpeed -> 0 (OFF)
-      const uint8_t nextCtr = (uint8_t)(((data[6] >> 4) + 1u) & 0x0Fu);
-      out.data[6] = (uint8_t)((data[6] & 0x0Fu) | (nextCtr << 4));
-      out.data[7] = teslaAdditiveChecksumPure(0x3E9u, out.data);
-      if (p4CanSendFrame(&out) == ESP_OK) {
-        portENTER_CRITICAL(&ultraWwMux);
-        memcpy(uWiperLastTx, out.data, 8);
-        uWiperLastTxMs = ms ? ms : 1u;
-        uWiperSuppressed++;
-        portEXIT_CRITICAL(&ultraWwMux);
-      }
-    }
-    xSemaphoreGive(canTxBarrierMutex);
   }
 }
 
-static void ultraWinkTick() {
-  const uint32_t now = (uint32_t)millis();
-  uint8_t dirToSend = 0; // 1 = LEFT, 2 = RIGHT (matches requestBlinkerTx / dirToTurn)
-  bool isCancelStep = false;
-  uint32_t token = 0;
-
+// Lighting is the sole body-controls composer. Manual input has priority.
+static bool ultraWiperRequested(uint32_t now) {
   portENTER_CRITICAL(&ultraWwMux);
-  if (uWinkRunning && (int32_t)(now - uWinkNextMs) >= 0) {
-    if (uWinkStepIdx < uWinkTotalSteps) {
-      // Alternate Left (1) and Right (2)
-      dirToSend = (uWinkStepIdx & 1u) == 0u ? 1u : 2u;
-      uWinkLastDir = dirToSend;
-      uWinkStepIdx++;
-      uWinkNextMs = now + uWinkStepMs;
-      token = ++uWinkToken;
+  const bool requested=uWiperOffEnabled && (uWiperAlways || gateAPActive) &&
+      !(uWiperManualPauseUntilMs && (int32_t)(uWiperManualPauseUntilMs-now)>0);
+  portEXIT_CRITICAL(&ultraWwMux);
+  return requested;
+}
+static void ultraWiperSent() {
+  portENTER_CRITICAL(&ultraWwMux);
+  ++uWiperSuppressed;
+  portEXIT_CRITICAL(&ultraWwMux);
+}
+
+static void ultraWinkTick() {
+  const uint32_t now=millis();
+  bool fresh=false;
+  const uint8_t live=ultraHudTurnDirLive(now,fresh);
+  portENTER_CRITICAL(&ultraWwMux);
+  if (!uWinkRunning || (int32_t)(now-uWinkNextMs)<0) {
+    portEXIT_CRITICAL(&ultraWwMux);return;
+  }
+  const bool cancel=uWinkStepIdx>=uWinkTotalSteps;
+  const uint8_t dir=cancel ? uWinkLastDir : (uWinkStepIdx&1u)?2u:1u;
+  // On the final cancel step, ALWAYS cancel the last wink direction unless
+  // fresh 0x3F5 explicitly proves the driver activated hazards or switched
+  // to the opposite direction. Never skip cancel on dark half-cycles or stale
+  // 0x3F5 frames (which previously left the last turn signal stuck ON on YL).
+  const bool driverTookOver = fresh && (live==3u || (live!=0u && live!=dir));
+  if (canUsbPassive() || canTxAdministrativeHold || (cancel && driverTookOver)) {
+    portEXIT_CRITICAL(&ultraWwMux);
+    ultraWinkStop();return;
+  }
+  const uint32_t token=++uWinkToken;
+  const bool accepted=requestBlinkerTx(dir,BLINKER_TX_SOURCE_S3XY_PURE,token,now,true);
+  if(!accepted) {
+    // Transiently busy (e.g. previous pulse still releasing): retry cleanly
+    // instead of aborting mid-sequence and leaving a turn signal blinking.
+    if (++uWinkRetries < 15u) {
+      uWinkNextMs = now + 30u;
     } else {
-      // Final step: cancel the last active blinker cleanly
-      dirToSend = uWinkLastDir;
-      isCancelStep = true;
+      ++uWinkRejected;
+      uWinkRetries = 0;
       uWinkRunning = false;
-      token = ++uWinkToken;
+    }
+  } else {
+    uWinkRetries = 0;
+    uWinkAcceptedToken=token;uWinkAcceptedMs=now;
+    if(cancel) {
+      uWinkRunning=false;
+    } else {
+      const uint8_t curIdx = uWinkStepIdx;
+      uWinkLastDir=dir;
+      ++uWinkStepIdx;
+      // Cold-start OFF->LEFT lights ~120 ms sooner than L<->R cross-switches
+      // on VCFRONT; compensate beat 0->1 and give the final flash +150 ms hold
+      // before cancelling so beat 1->2 is even and the last flash is never cut.
+      uint32_t waitMs = uWinkStepMs;
+      if (curIdx == 0u) {
+        waitMs = (uWinkStepMs > 520u) ? (uint32_t)(uWinkStepMs - 120u) : 400u;
+      } else if (uWinkStepIdx >= uWinkTotalSteps) {
+        waitMs = (uint32_t)uWinkStepMs + 150u;
+      }
+      uWinkNextMs=now+waitMs;
     }
   }
   portEXIT_CRITICAL(&ultraWwMux);
-
-  if (dirToSend != 0u) {
-    if (isCancelStep) {
-      // If real 0x3F5 lamp feedback is live and the last direction already turned
-      // off on its own, skip the cancel tap so we never accidentally re-trigger!
-      bool turnFresh = false;
-      const uint8_t liveDir = ultraHudTurnDirLive(now, turnFresh);
-      if (turnFresh && liveDir != dirToSend) return;
-    }
-    requestBlinkerTx(dirToSend, BLINKER_TX_SOURCE_S3XY_PURE, token, now);
-  }
 }
 
 static String ultraWinkWiperStatsJson() {
@@ -250,6 +264,7 @@ static String ultraWinkWiperStatsJson() {
   jw.u32("winkStepMs", ms);
   jw.boolean("winkRunning", run);
   jw.u32("winkTriggered", trig);
+  jw.u32("winkRejected",uWinkRejected);
   jw.boolean("wiperOff", wOn);
   jw.boolean("wiperAlways", wAll);
   jw.boolean("wiperPaused", wPaused);

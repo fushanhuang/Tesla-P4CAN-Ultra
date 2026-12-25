@@ -215,17 +215,16 @@ static inline void gearShiftServiceTick() {
 
   gearshift::Action action;
   gearshift::Config cfg;
-  gearshift::EngineState engineState;
+  gearshift::ExecutionEngine planned;
   gearshift::TemplateObserver templates;
   gearshift::SafetyInputs safety;
   gearshift::Decision decision;
   gearhintv12live::Inputs liveInputs;
   bool profileAvailable = false;
-  bool txFailed = false;
   CanFrame frame = {};
 
-  // Keep the receive observers stable while the one-shot action is built and
-  // submitted. p4CanSendFrame() is non-blocking; this critical section is short.
+  // Snapshot/consume a decision under the observer lock. The outer recovery
+  // barrier stays held, but no driver or queue call may run inside the spinlock.
   portENTER_CRITICAL(&gearHintDisplayMux);
   portENTER_CRITICAL(&gearShiftMux);
   cfg = gearShiftConfig;
@@ -295,38 +294,49 @@ static inline void gearShiftServiceTick() {
       }
     }
   }
-  action = gearShiftEngine.service(now, profileAvailable, safety, cfg,
+  // A candidate is provisional until driver admission. Same-press recovery
+  // remains conservative on a real driver error, never on a duplicate template.
+  planned=gearShiftEngine;
+  action = planned.service(now, profileAvailable, safety, cfg,
                                    decision, templates);
   gearShiftLastPrearm = prearm;
-  engineState = gearShiftEngine.state;
+  if (!action.send) gearShiftEngine=planned;
   gearShiftLastDeny = action.reason;
   if(prearm.speedCut) gearShiftLastDeny = gearshift::Deny::HardSpeedCut;
   gearShiftLastSafety = safety;
   gearShiftLastDecision = decision;
   if (gearShiftServiceCount != UINT32_MAX) ++gearShiftServiceCount;
   portEXIT_CRITICAL(&gearShiftMux);
+  const uint32_t revision=__atomic_load_n(&gearHintRevision,__ATOMIC_ACQUIRE);
+  portEXIT_CRITICAL(&gearHintDisplayMux);
 
   if (action.send) {
     frame.bus = P4_BODY;
     frame.can_id = action.canId;
     frame.can_dlc = action.dlc;
     memcpy(frame.data, action.data, sizeof(frame.data));
-    const esp_err_t result = p4CanSendFrame(&frame);
-    gearShiftLastTxResult = static_cast<int32_t>(result);
-    gearShiftLastTxMs = now;
-    txFailed = result != ESP_OK;
-    if (txFailed) {
+    const bool stable=gearShiftProfileAvailable(cfg) &&
+        __atomic_load_n(&gearHintRevision,__ATOMIC_ACQUIRE)==revision;
+    if (!stable) {
       portENTER_CRITICAL(&gearShiftMux);
-      gearShiftEngine.state.state = gearshift::ExecutionState::Failed;
-      gearShiftEngine.state.resultMs = now;
-      gearShiftEngine.state.lastAttemptMs = now;
-      if (gearShiftEngine.state.failures != UINT32_MAX) ++gearShiftEngine.state.failures;
-      engineState = gearShiftEngine.state;
-      gearShiftLastDeny = gearshift::Deny::TxFailed;
+      gearShiftLastDeny=gearshift::Deny::InputChanged;
       portEXIT_CRITICAL(&gearShiftMux);
+      return;
     }
+    const esp_err_t result=p4CanSendFrame(&frame);
+    portENTER_CRITICAL(&gearShiftMux);
+    gearShiftLastTxResult=static_cast<int32_t>(result);
+    gearShiftLastTxMs=now;
+    if (result!=ESP_OK) {
+      planned.state.sends=gearShiftEngine.state.sends;
+      planned.state.state=gearshift::ExecutionState::Failed;
+      planned.state.resultMs=now;
+      if (planned.state.failures!=UINT32_MAX) ++planned.state.failures;
+      gearShiftLastDeny=gearshift::Deny::TxFailed;
+    }
+    gearShiftEngine=planned;
+    portEXIT_CRITICAL(&gearShiftMux);
   }
-  portEXIT_CRITICAL(&gearHintDisplayMux);
 }
 
 // Caller owns the TX barrier during a recovery epoch transition.

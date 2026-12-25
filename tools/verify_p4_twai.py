@@ -215,6 +215,18 @@ def verify_priority_header(build, root):
     return verify_compiled_source(build, root, 'p4_twai_priority.h', 'p4_twai_driver.c.d')
 
 
+def verify_hosted_sdk(sdk):
+    pins = json.loads(Path(__file__).with_name('hosted_sdk_3.3.12.json').read_text())
+    targets = [name for name in ('C5','C6')
+               if 'CONFIG_ESP_HOSTED_CP_TARGET_ESP32'+name+'=y' in (sdk/'sdkconfig').read_text().splitlines()]
+    if len(targets) != 1:
+        raise ValueError('Missing or ambiguous ESP-Hosted target')
+    target = targets[0]
+    for path, expected in pins[target].items():
+        if hashlib.sha256((sdk/path).read_bytes()).hexdigest() != expected:
+            raise ValueError('Unrecognized '+target+' SDK file: '+path)
+    return target,pins[target]
+
 def verify_image(root, elf_path):
     source = verify_sources(root)
     text = elf_path.with_suffix('.map').read_text()
@@ -230,6 +242,12 @@ def verify_image(root, elf_path):
     sdk = Path(configs[0].as_posix().removesuffix(suffix))
     manifest = json.loads((root / 'P4_TWAI_SOURCE.json').read_text())
     driver_manifest = json.loads((root / 'P4_TWAI_DRIVER_SOURCE.json').read_text())
+    target, pins = verify_hosted_sdk(sdk)
+    for item in (manifest,driver_manifest):
+        for path in ('sdkconfig','qio_qspi/include/sdkconfig.h'):
+            if target=='C5':
+                item['sdkHeaders'][path] = pins[path]
+    report.update(hosted_target=target,hosted_pins=pins)
     sdk_headers = dict(manifest['sdkHeaders'])
     for relative, expected in driver_manifest['sdkHeaders'].items():
         if relative in sdk_headers and sdk_headers[relative] != expected:

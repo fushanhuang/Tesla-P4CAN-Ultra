@@ -82,16 +82,16 @@
 // ── 固件版本标识（v06 起）─────────────────────────────────────────────────────
 // 刷入后可从三处读到完全一致的完整版本串：
 //   1) 启动串口 115200 横幅   2) 面板「关于」页   3) /api/system/stats?section=system
-// 构成：上游基线 + 皇也补丁序号 + 开发者 + 面板语言 + 芯片版本，例：
-//   v3.47.0-Ultra+hy-v15-huangye-zhCN-C5
+// 构成：上游基线 + 皇也补丁序号 + 开发者 + 面板语言 + 芯片版本
+//   v3.48.7-Ultra+hy-v17-huangye-zhCN-C5
 // 宏值由编译脚本按变体注入（FW_BUILD_LANG / FW_BUILD_CHIP）；默认值为本地直编兜底。
 // 注意：FW_VERSION 参与 fast-boot NVS blob 的 FNV1a 校验，改串会让旧快照失效一次，
 //       固件会自动重建，属预期安全行为。
-#define FW_UPSTREAM_VERSION "v3.47.0-Ultra"
+#define FW_UPSTREAM_VERSION "v3.48.7-Ultra"
 #define FW_STR_(x) #x
 #define FW_XSTR(x) FW_STR_(x)
 #ifndef FW_PATCH_LEVEL
-#define FW_PATCH_LEVEL hy-v15
+#define FW_PATCH_LEVEL hy-v17
 #endif
 #ifndef FW_DEVELOPER
 #define FW_DEVELOPER huangye
@@ -115,42 +115,37 @@
 #include "can_core.h"
 #include "can_busoff_persistence.h"
 #include "vehicle_logic.h"
-#include "ultra_rear_belt.h"      // 后排安全带提醒（0x3C2 mux0 占用位读改写，模拟儿童座椅图标）
-#include "ultra_auto_park.h"      // 离车泊入辅助（DAS 0x399/0x39B episode 检测 + 注入门控）
 #include "automatic_shift/gear_shift_runtime.h"
 #include "continuous_ap_runtime.h"
 #include "preheat_runtime.h"
 #include "lighting/lighting_runtime.h"
 #include "ultra_hud_drag.h"
 #include "ultra_wink_wiper.h"
+#include "ultra_away_park.h"
+#include "ultra_rear_belt.h"      // 后排安全带提醒屏蔽（0x3C2 mux0 占用位读改写，模拟儿童座椅图标）
 #include "ultra_fast_boot.h"
+#include "ultra_storage_guard.h"
 #include "ultra_board_diag.h"
 #include "ultra_ambient_ble.h"
 #include "web_api.h"
+#include "ultra_recovery.h"
 #include "can_runtime.h"
 #include "can_usb_logger_task.h"
 
 void setup() {
   const int64_t bootStartUs = esp_timer_get_time();
+  eapNrStartUs=bootStartUs;
   const uint32_t diagnosticBootId = esp_random();
   p4TwaiDiagInit(diagnosticBootId);
   canDiagInit(diagnosticBootId);
   bootTime = millis();
   Serial.begin(115200);
-
-  // 版本横幅始终打印：CAN USB logger 任务在 setup 末尾才启动，此处输出
-  // 不会干扰其 @HELLO/@CTRL 协议帧。刷入后串口 115200 一眼可辨具体变体。
-  {
-    Serial.printf("\n[FIRMWARE] %s\n", FW_VERSION);
-    Serial.printf("[DEVELOPER] %s | REPO https://github.com/fushanhuang/Tesla-P4CAN-Ultra\n", FW_XSTR(FW_DEVELOPER));
-    Serial.printf("[BUILD] %s | IDF %s | %s rev=%u | target=%s\n",
-                  FW_BUILD_DATE, esp_get_idf_version(),
-                  ESP.getChipModel(), (unsigned)ESP.getChipRevision(),
-                  FW_XSTR(FW_BUILD_CHIP));
-  }
 #if P4CAN_SERIAL_DIAGNOSTICS
   delay(300);
 #endif
+  // 无条件打印固件版本与开发者标识（115200），不干扰 @HELLO/@CTRL 协议帧。
+  Serial.printf("\n[FIRMWARE] %s\n", FW_VERSION);
+  Serial.printf("[DEVELOPER] %s | REPO https://github.com/fushanhuang/Tesla-P4CAN-Ultra\n", FW_XSTR(FW_DEVELOPER));
   setCanTxAdministrativeHold(false);
 
   rtcBootCount++;
@@ -202,13 +197,13 @@ void setup() {
       }
       vehicleProfileSetupMode = true;
     } else {
-      // CAN-First Fast-Boot: single CRC32 + FW_VERSION verified NVS blob brings up
-      // all 3 native TWAI controllers and fires cached 0x331 prime in ~3–8 ms,
-      // BEFORE full NVS config reads and ESP-Hosted C5/C6 Wi-Fi/BLE startup.
+      // Policy and wiring are authoritative even if deletion of the old blob failed.
+      canUsbLoadMode();
       UltraFastBootBlob fb{};
-      if (ultraFastBootTryLoad(fb)) {
-        ultraFastBootApply(fb);
+      if (ultraFastBootTryLoad(fb) && vehicleProfileLoadFromNvs() &&
+          p4CanGpioLoadAtBoot() && ultraFastBootMatches(fb)) {
         fastBootApplied = true;
+        uFastBootHit = uFastBootSnapshotOk = true;
 
         bool allCanReady = true;
         for (uint8_t bus = 0; bus < P4_CAN_COUNT; ++bus) {
@@ -223,15 +218,9 @@ void setup() {
         canTwaiResetErrorAlertWindow();
         canInitTime = millis();
         uBootCanReadyUs = (uint32_t)(esp_timer_get_time() - bootStartUs);
-        eapNrBootPrime();
-        if (eapNrBootPrimeOk) {
-          uBootPrimeUs = (uint32_t)(esp_timer_get_time() - bootStartUs);
-          uBootPrimeRecorded = true;
-        }
         bootCaptureMarkOnce(&bootCapCanInitDoneMs);
         canInstalledEarly = true;
       } else {
-        canUsbLoadMode();
         CheckedPreferences profileProbe;
         bool universalInitialized = false;
         uint8_t storedProfile = VEHICLE_PROFILE_NONE;
@@ -301,7 +290,7 @@ void setup() {
                 turnSignalVariantName(activeTurnSignalVariant));
 
   // Load authoritative feature configs. On fast-boot hits, all 3 CAN controllers
-  // are already online buffering RX in hardware FIFO and 0x331 has already been primed.
+  // are already online buffering RX. Do not transmit before real traffic.
   nvsSchemaRead();
   (void)(featureConfigMigrateToSchema2() && featureConfigMigrateToSchema3());
   featureCfgLoad();
@@ -309,6 +298,7 @@ void setup() {
   gearShiftConfigLoad();
   serviceSettingsLoad();
   eapNrLoad();
+  rearBeltLoad();
   sruLoad();
   ultraDriveLoad();
   ultraBatteryLoad();
@@ -321,8 +311,6 @@ void setup() {
   continuousApControlLoad();
   nagCfgLoad();
   summonCfgLoad();
-  rearBeltLoad();
-  autoParkLoad();
   ulcCfgLoadAndMigrate();
   retiredLabSpeedSettingsCleanup();
   visionControlCfgLoad();
@@ -370,7 +358,7 @@ void setup() {
     if (!p4NetworkPrepare())
       Serial.println("[P4-CAN WiFi] HOSTED_PINS_FAILED: WiFi/BLE initialization blocked");
     wifiApBootStart();
-    const BaseType_t retWeb = xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, 1, &webTaskHandle, 0);
+    const BaseType_t retWeb = xTaskCreatePinnedToCore(webTask, "web", 12288, nullptr, 1, &webTaskHandle, 0);
     if (retWeb != pdPASS) restartP4CanSafely();
     return;
   }
@@ -393,11 +381,6 @@ void setup() {
     canTwaiResetErrorAlertWindow();
     canInitTime = millis();
     uBootCanReadyUs = (uint32_t)(esp_timer_get_time() - bootStartUs);
-    eapNrBootPrime();
-    if (eapNrBootPrimeOk) {
-      uBootPrimeUs = (uint32_t)(esp_timer_get_time() - bootStartUs);
-      uBootPrimeRecorded = true;
-    }
     bootCaptureMarkOnce(&bootCapCanInitDoneMs);
   }
   if (!recoveryStartCanTasks()) restartP4CanSafely();
@@ -426,7 +409,7 @@ void setup() {
   if (!p4NetworkPrepare())
     Serial.println("[P4-CAN WiFi] HOSTED_PINS_FAILED: WiFi/BLE initialization blocked");
   wifiApBootStart();
-  BaseType_t retWeb = xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, 1, &webTaskHandle, 0);
+  BaseType_t retWeb = xTaskCreatePinnedToCore(webTask, "web", 12288, nullptr, 1, &webTaskHandle, 0);
   if (retWeb != pdPASS) {
     P4CAN_SERIAL_PRINTF("Web task creation failed: %d\n", retWeb);
     restartP4CanSafely();
@@ -453,8 +436,13 @@ void setup() {
 }
 
 void loop() {
-  ultraBoardDiagTick();
-  eapNrServicePersistInLoop();
+  otaFailsafeRebootTick();
+  if (!otaInProgress && !canMaintenanceActive()) {
+    ultraBoardDiagTick();
+    eapNrServicePersistInLoop();
+    ultraDragSavePbIfDirty();
+    webServerWatchdogTick();
+  }
 #if P4CAN_SERIAL_DIAGNOSTICS
   static unsigned long lastBeatLog = 0;
   static uint32_t loopBeat = 0;

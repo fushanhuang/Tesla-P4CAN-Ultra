@@ -131,7 +131,7 @@ def original_settings_signature(markup):
 expected_signature='f00fc0b62fd076f00cad25a327fe25150ed3e1982d44115abb9d8d27f6102ceb'
 reference=root/'tests'/'fixtures'/'settings_v3291_reference.html'
 if reference.exists():
- reference_bytes=reference.read_bytes()
+ reference_bytes=reference.read_text().replace('\n','\r\n').encode()
  assert hashlib.sha256(reference_bytes).hexdigest()=='1458fd4892b313e953032f6e6a3d611fb9af361798ef3eb4d65a678a966f584a','3.29.1 reference provenance'
  reference_settings=re.search(r'<main\b[^>]*data-page="settings"[^>]*>(.*?)</main>',reference_bytes.decode(),re.S).group(0)
  expected_signature=original_settings_signature(reference_settings)[0]

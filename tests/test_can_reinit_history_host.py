@@ -14,7 +14,10 @@ static bool canSubsystemBusy=false,apDisplayHold=false,recoveryEverBothActive=fa
 static int failure=0,stateMux=0;
 static uint32_t canHardReinitCount=0,canHardReinitFailCount=0,lastCanAFrameMs=0,lastCanBFrameMs=0,canInitTime=0,recoveryOneBusStaleStartMs=0,recoveryWakeAcquireStartMs=0;
 static uint8_t canLastHardReinitReason=0,canLastHardDiagReason=0;
-constexpr uint8_t CAN_SUP_HARD_ACQUIRE=2;
+constexpr uint8_t CAN_SUP_HARD_ACQUIRE=2,CAN_SUP_HARD_MANUAL=3;
+uint8_t recoveryColdRetryCount=0,recoveryWakeRetryCount=0;
+uint32_t recoveryAllQuietStartMs=0;
+bool recoveryColdRetriesExhausted=false,recoveryColdExhaustedSawQuiet=false,recoveryWakeRetriesExhausted=false,recoverySleeping=false;
 #define P4CAN_SERIAL_PRINTF(...) ((void)0)
 #define P4CAN_SERIAL_PRINTLN(...) ((void)0)
 #define portENTER_CRITICAL(p) ((void)(p))

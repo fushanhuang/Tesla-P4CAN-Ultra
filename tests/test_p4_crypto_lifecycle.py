@@ -18,6 +18,9 @@ PREAMBLE = r'''
 #define S3XY_DIAGNOSTICS_ENABLED 0
 #define portENTER_CRITICAL(x) (++lockDepth)
 #define portEXIT_CRITICAL(x) (--lockDepth)
+static bool uAmbOwnsHost=false;
+static void *p4RetiredClient=nullptr,*s3xyLastCreatedClient=nullptr;
+static void ultraAmbBeforeHostStop(){assert(!uAmbOwnsHost);}
 static int lockDepth=0, initCalls=0, katCalls=0, stopCalls=0;
 static bool master=true, network=true, katOk=false, host=false, observer=false;
 static bool s3xyCryptoChecked=false, s3xyCryptoReady=false, s3xyBleInitialized=false;
