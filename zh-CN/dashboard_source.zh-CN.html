@@ -921,7 +921,7 @@ body.p4-2027 #homeHeatTarget{position:absolute;inset:0;width:100%;height:100%;di
 [data-heating] .heatTrack i{background:var(--heat)}
 #homeHeatNote{margin:8px 0 0;color:var(--aSub);font-size:12px;line-height:1.45}
 .aDeck>.aLine{flex:0 0 auto;margin-top:clamp(10px,1.8dvh,20px);margin-bottom:2px}
-.aPins{flex:1 1 auto;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-content:space-evenly;row-gap:clamp(10px,1.8dvh,22px);column-gap:4px;margin:0 -6px 0}
+.aPins{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-content:start;row-gap:clamp(10px,1.8dvh,16px);column-gap:4px;margin:0 -6px 0;overflow-y:auto;overscroll-behavior:contain;padding-bottom:6px}
 body.p4-2027 .aPins button{display:flex;flex-direction:column;align-items:center;gap:6px;line-height:16px;font-size:12.5px;font-weight:520;text-align:center;min-width:0;padding:2px 0;background:none;border:0;border-radius:0}
 .aPins button{--tone:#2865eb}
 .aPins [data-go=ambient]{--tone:#8353e8}
@@ -1085,6 +1085,7 @@ body.p4-2027 .globaltop .live:before{transition:none}
  body.p4-2027 .page[data-page="home"] .driveSpeed strong{font-size:clamp(54px,7.2vw,76px)}
  body.p4-2027 .page[data-page="home"] .aDeck{
   flex:none;
+  min-height:0;
   margin-top:0;
   border-radius:26px;
   padding:18px 20px 16px;
@@ -1098,11 +1099,14 @@ body.p4-2027 .globaltop .live:before{transition:none}
  body.p4-2027 .page[data-page="home"] .aDeck>.aLine{margin-top:16px;margin-bottom:4px}
  body.p4-2027 .page[data-page="home"] .aPins{
   flex:1 1 auto;
-  align-content:space-evenly;
+  min-height:0;
+  align-content:start;
   grid-template-columns:repeat(4,minmax(0,1fr));
   margin:0 -4px 0;
-  row-gap:14px;
+  row-gap:12px;
   column-gap:4px;
+  overflow-y:auto;
+  overscroll-behavior:contain;
  }
  body.p4-2027 .page[data-page="home"] .aPins button{
   flex-direction:column;
@@ -1157,7 +1161,7 @@ body.p4-2027 .globaltop .live:before{transition:none}
  body.p4-2027 .page[data-page="home"] .aDeck{padding:24px 26px 20px}
  body.p4-2027 .page[data-page="home"] .heatCard{margin:0;padding:19px 22px 21px}
  body.p4-2027 .page[data-page="home"] .aDeck>.aLine{margin-top:24px;margin-bottom:6px}
- body.p4-2027 .page[data-page="home"] .aPins{row-gap:22px;column-gap:12px}
+ body.p4-2027 .page[data-page="home"] .aPins{row-gap:14px;column-gap:12px}
  body.p4-2027 .page[data-page="home"] .aPins button{gap:10px}
  body.p4-2027 .page[data-page="home"] .aPins button span{width:60px;height:60px;border-radius:18px}
  body.p4-2027 .page[data-page="home"] .aPins button span svg{width:28px;height:28px}
@@ -2071,9 +2075,10 @@ const categoryPins=new Map([
   ['lab',{title:'进阶功能设置',icon:'FlaskConical'}]
 ]);
 const pinInfo=id=>categoryPins.get(id)||entryRows.get(id).dataset;
-const defaultPins=['ambient','timer','assist','lab','drive','wink','strobe','park'];
-const pinnable=['assist','lab','hud','heat','ambient','drive','wink','strobe','park','range','buttons','battery','timer','lamp','can','board','sleep','wireless','diag','capture','pedal','blink','apmode','nag','tlssc','vision','continuous','fsd','ulc','lane','shift','r79','service','ota'];
-const shortPins={assist:'自动驾驶',lab:'进阶设置',drive:'动力模式',wink:'眨眼雨刮',strobe:'远光频闪',park:'离车泊入',range:'无限召唤',shift:'智能换挡',r79:'R79 模式',service:'服务模式',ota:'固件更新',sleep:'Wi-Fi 休眠',wireless:'无线连接',diag:'诊断恢复',capture:'研究记录',blink:'转向灯',apmode:'AP 回收',nag:'NAG 提醒',tlssc:'信号灯',vision:'视觉限速',continuous:'AP 恢复',fsd:'FSD 显示',ulc:'变道',lane:'自动变道'};
+const MAX_PINS=32;
+const defaultPins=['ambient','timer','assist','lab','drive','wink','strobe','park','range','battery','rearBelt','nag','tlssc','service','ota','hud'];
+const pinnable=['assist','lab','hud','heat','ambient','drive','wink','strobe','park','range','buttons','battery','timer','lamp','can','board','sleep','wireless','diag','capture','pedal','blink','apmode','nag','tlssc','vision','continuous','fsd','ulc','lane','shift','r79','service','ota','rearBelt'];
+const shortPins={assist:'自动驾驶',lab:'进阶设置',drive:'动力模式',wink:'眨眼雨刮',strobe:'远光频闪',park:'离车泊入',range:'无限召唤',shift:'智能换挡',r79:'R79 模式',service:'服务模式',ota:'固件更新',sleep:'Wi-Fi 休眠',wireless:'无线连接',diag:'诊断恢复',capture:'研究记录',blink:'转向灯',apmode:'AP 回收',nag:'NAG 提醒',tlssc:'信号灯',vision:'视觉限速',continuous:'AP 恢复',fsd:'FSD 显示',ulc:'变道',lane:'自动变道',ambient:'氛围灯',timer:'加速计时',battery:'电池健康',hud:'行车 HUD',rearBelt:'后排安全带'};
 const aSheet=$('aSheet');
 let deviceOrigin='home', draftPins=[], savedPins=[], lastPinLayout='', sheetOrigin=null;
 let homeSeenAt=0;
@@ -2090,12 +2095,12 @@ function loadPins(){
   try{
     const found=JSON.parse(localStorage.getItem(pinKey()));
     if(Array.isArray(found)){
-      savedPins=[...new Set(found.filter(x=>pinnable.includes(x)))].slice(0,defaultPins.length);
+      savedPins=[...new Set(found.filter(x=>pinnable.includes(x)))].slice(0,MAX_PINS);
     }else{
       const legacy=JSON.parse(localStorage.getItem('p4canHomePins.v2.'+window.__p4ProfileId));
       if(Array.isArray(legacy)&&legacy.length){
         const clean=[...new Set(legacy.filter(x=>pinnable.includes(x)))];
-        savedPins=[...new Set([...clean,...defaultPins])].slice(0,defaultPins.length);
+        savedPins=[...new Set([...clean,...defaultPins])].slice(0,MAX_PINS);
       }else savedPins=[];
     }
   }catch(e){savedPins=[]}
@@ -2104,8 +2109,8 @@ function loadPins(){
 function visiblePins(){
   const list=savedPins.length?savedPins:defaultPins;
   const valid=list.filter(availableEntry);
-  const fallbacks=[...defaultPins,'battery','board','wireless','diag'].filter(availableEntry);
-  return [...new Set([...valid,...fallbacks])].slice(0,list.length);
+  const fallbacks=[...defaultPins,...pinnable].filter(availableEntry);
+  return [...new Set([...valid,...fallbacks])].slice(0,Math.min(MAX_PINS,list.length));
 }
 function renderPins(){
   const list=visiblePins(), key=list.join('|');
@@ -2172,12 +2177,12 @@ function renderEdit(){
   const list=$('aResults'), y=list.scrollTop, n=draftPins.length;
   const control=(action,id,label,icon,disabled=false)=>`<button class="aRound" data-pin="${action}" data-key="${id}" aria-label="${label}" ${disabled?'disabled':''}>${uiIcon(icon,19)}</button>`;
   const candidates=pinnable.filter(id=>!draftPins.includes(id)&&availableEntry(id));
-  list.innerHTML=`<p>已选 ${n} / ${defaultPins.length}　·　保存在本机浏览器</p>`+draftPins.map((id,i)=>{
+  list.innerHTML=`<p>已选 ${n} / ${MAX_PINS}　·　保存在本机浏览器</p>`+draftPins.map((id,i)=>{
     const title=pinInfo(id).title;
     return `<div class="aEditRow">${control('remove',id,'移除'+title,'CircleMinus')}<span>${title}</span>${control('up',id,'上移'+title,'ArrowUp',i===0)}${control('down',id,'下移'+title,'ArrowDown',i===n-1)}</div>`;
-  }).join('')+`<p>${n>=defaultPins.length?'移除一项后可添加其他功能':'可添加'}</p>`+candidates.map(id=>{
+  }).join('')+`<p>${n>=MAX_PINS?'已达 '+MAX_PINS+' 项上限，移除一项后可添加其他功能':'可添加（最多 '+MAX_PINS+' 项）'}</p>`+candidates.map(id=>{
     const {title,icon}=pinInfo(id);
-    return `<button class="aHit" data-pin="add" data-key="${id}" ${n>=defaultPins.length?'disabled':''}>${uiIcon(icon)}<span>${title}</span>${uiIcon('CirclePlus',19)}</button>`;
+    return `<button class="aHit" data-pin="add" data-key="${id}" ${n>=MAX_PINS?'disabled':''}>${uiIcon(icon)}<span>${title}</span>${uiIcon('CirclePlus',19)}</button>`;
   }).join('');
   $('aEditFoot').querySelector('[data-ui=savePins]').disabled=!n;
   list.scrollTop=y;
@@ -2193,7 +2198,7 @@ function openFinder(edit,origin){
 function changePin(action,id){
   const i=draftPins.indexOf(id);
   if(action==='add'){
-    if(i<0&&draftPins.length<defaultPins.length&&availableEntry(id))draftPins.push(id);
+    if(i<0&&draftPins.length<MAX_PINS&&availableEntry(id))draftPins.push(id);
   }else if(i>=0){
     if(action==='remove')draftPins.splice(i,1);
     else{

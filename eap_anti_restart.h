@@ -8,7 +8,7 @@
 #define EAP_NR_KEY_ON         "eapNrOn"    // independent toggle (default true)
 #define EAP_NR_KEY_FRAME      "eapFrame"   // cached 0x331 payload (2..16 hex chars)
 #define EAP_NR_WINDOW_MS      60000u
-#define EAP_NR_BOOT_BLIND_MS  10000u       // max pre-0x331 blind boot prime (12V sleep safe)
+#define EAP_NR_BOOT_BLIND_MS  60000u       // cold power-on blind prime window (community 60 s; sleep still gated by 6 s stock confirmation)
 #define EAP_NR_FAST_WINDOW_MS 5000u
 #define EAP_NR_FAST_PERIOD_MS 50u          // 20 Hz during first 5 s
 #define EAP_NR_PERIOD_MS      100u         // 10 Hz during 5..60 s
@@ -253,12 +253,17 @@ static void eapNrTick() {
   const uint32_t now=millis();
   const uint32_t rx=p4CanLastRxMs[P4_CHASSIS];
   if (!active || !eapNrWindowActive(now,rx)) return;
+  // Cold power-on: the very first CHASSIS RX tick must be able to prime the
+  // cached 0x331 immediately. Requiring two distinct RX stamps here made us
+  // miss the car's one-shot DAS config read right after ignition.
   if (rx!=eapNrConsumedRxMs) {
-    eapNrContinuousRx=eapNrConsumedRxMs && uint32_t(rx-eapNrConsumedRxMs)<=EAP_NR_PERIOD_MS;
+    eapNrContinuousRx=(eapNrConsumedRxMs==0u) ||
+        (uint32_t(rx-eapNrConsumedRxMs)<=EAP_NR_PERIOD_MS);
     eapNrConsumedRxMs=rx;
   } else if (!eapNrContinuousRx || uint32_t(now-rx)>=EAP_NR_PERIOD_MS) return;
   const uint32_t elapsed=eapNrArmedMs ? uint32_t(now-eapNrArmedMs) : 0u;
-  const bool parkedFast = gateParked;
+  const bool bootPriming = (eapNrStockMs == 0u);
+  const bool parkedFast = gateParked || bootPriming;
   const uint32_t periodMs = (elapsed < EAP_NR_FAST_WINDOW_MS || parkedFast)
       ? EAP_NR_FAST_PERIOD_MS : EAP_NR_PERIOD_MS;
   if (eapNrAttemptMs && uint32_t(now-eapNrAttemptMs)<periodMs) return;
@@ -273,7 +278,9 @@ static void eapNrTick() {
     if (!eapNrWindowActive(millis(),rx) || !chinaRestoreEnabled || !eapNrEnabled ||
         !p4CanOnline[P4_CHASSIS] || !p4CanHandles[P4_CHASSIS] ||
         canTxBarrierState.epoch == 0u) break;
-    if (p4CanBusB() == P4_CHASSIS && !twaiNonSummonAdmissionOpen()) break;
+    // During cold boot prime, 0x331 keeps highest TX priority (community
+    // 3.35.3.3: wake phase drops non-summon congestion shedding).
+    if (!bootPriming && p4CanBusB() == P4_CHASSIS && !twaiNonSummonAdmissionOpen()) break;
     if (eapNrArmedMs == 0u) eapNrArmedMs = now ? now : 1u;
     if (!eapNrFrameValid) { eapNrReplaySkip++; break; }
 
