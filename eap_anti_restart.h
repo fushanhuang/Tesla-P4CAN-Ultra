@@ -185,6 +185,74 @@ static int64_t eapNrStartUs=0;
 static volatile uint32_t uBootPrimeUs=0;
 static volatile bool uBootPrimeRecorded=false;
 
+// ── 开机抢发：移植自 P4CAN-PureEdition v3.29.3 eap_norestart.h::eapNrBootPrime() ──
+// 手套箱 USB 随车休眠断电，每次开门上车都是模块冷启动；车机 MCU 上电只读一次
+// CHASSIS 0x331 DAS 配置并锁存，那一刻总线上没有 SELF_DRIVING 帧就会锁存封禁并
+// T 标重启（且会连着再来一次）。PureEdition 的解法：只装好 CAN B（CHASSIS）后，
+// 在 RX 任务 / Wi-Fi / 其余配置全未启动前，把 NVS 缓存的 0x331 连续 10 帧直接
+// 推入 CAN B 发送队列——不等 RX、不等三路在线、帧间不 delay、不阻塞 setup。
+// 之后由 eapNrTick() 接管 20 Hz 窗口；休眠期仍由上游 v3.48.5 门控保持不唤醒。
+#define EAP_NR_BOOT_FRAMES 10u
+
+static volatile bool     eapNrBootPrimeDone = false;
+static volatile uint32_t eapNrBootPrimeOkCount = 0;
+
+static uint8_t eapNrBootPrimeApply(bool restoreOn, bool nrOn,
+                                   bool frameValid, uint8_t frameLen,
+                                   const uint8_t *frame) {
+  if (eapNrBootPrimeDone) return 0u;
+  eapNrBootPrimeDone = true;
+  if (!restoreOn || !nrOn || !frameValid || !frame ||
+      frameLen < 1u || frameLen > 8u) return 0u;
+  if (activeProfileIsYl() || canUsbPassive() || canTxAdministrativeHold) return 0u;
+  if (!p4CanHandles[P4_CHASSIS] || !p4CanOnline[P4_CHASSIS]) return 0u;
+
+  portENTER_CRITICAL(&serviceSettingsMux);
+  eapNrEnabled = nrOn;
+  for (uint8_t i = 0; i < frameLen; i++) eapNrFrame[i] = frame[i];
+  eapNrFrameLen = frameLen;
+  eapNrFrameValid = true;
+  portEXIT_CRITICAL(&serviceSettingsMux);
+
+  uint8_t sent = 0u;
+  for (uint8_t i = 0; i < EAP_NR_BOOT_FRAMES; ++i) {
+    const esp_err_t err = eapNrTransmitChassisDirect(0);
+    eapNrLastErr = (int16_t)err;
+    if (err != ESP_OK) break;  // TX queue full / controller busy: never spin in setup
+    sent++;
+    eapNrBootPrimeOkCount++;
+  }
+  if (sent) {
+    const uint32_t now = (uint32_t)millis();
+    eapNrArmedMs = now ? now : 1u;
+    eapNrBurst = sent;
+    eapNrLastReplayMs = eapNrArmedMs;
+    eapNrBootPrimeOk = true;
+    if (!uBootPrimeRecorded) {
+      const int64_t duration = esp_timer_get_time() - eapNrStartUs;
+      if (duration > 0 && duration <= UINT32_MAX) {
+        uBootPrimeUs = (uint32_t)duration;
+        __atomic_store_n(&uBootPrimeRecorded, true, __ATOMIC_RELEASE);
+      }
+    }
+  }
+  P4CAN_SERIAL_PRINTF("[P4-CAN] EAP boot prime: %u/%u cached 0x331 queued on CAN B\n",
+                      (unsigned)sent, (unsigned)EAP_NR_BOOT_FRAMES);
+  return sent;
+}
+
+static uint8_t eapNrBootPrime() {
+  portENTER_CRITICAL(&serviceSettingsMux);
+  const bool restoreOn = chinaRestoreEnabled;
+  const bool nrOn = eapNrEnabled;
+  const bool valid = eapNrFrameValid;
+  const uint8_t len = eapNrFrameLen;
+  uint8_t frame[8] = {};
+  if (valid && len >= 1u && len <= 8u) memcpy(frame, eapNrFrame, len);
+  portEXIT_CRITICAL(&serviceSettingsMux);
+  return eapNrBootPrimeApply(restoreOn, nrOn, valid, len, frame);
+}
+
 // Called next to chinaRestoreEcho() for every stock 0x331, on both CAN paths.
 static void eapNrObserve331(uint8_t bus, uint32_t id, uint8_t dlc,
                             const uint8_t *data, uint32_t ms) {
@@ -357,6 +425,7 @@ static void eapNrStatsAppend(String &json) {
   json += "\",\"stockRx\":"; json += String((unsigned long)eapNrStockRx);
   json += ",\"stockFresh\":"; json += stockFresh ? "true" : "false";
   json += ",\"bootPrimeOk\":"; json += eapNrBootPrimeOk ? "true" : "false";
+  json += ",\"bootPrimeFrames\":"; json += String((unsigned long)eapNrBootPrimeOkCount);
   json += ",\"windowActive\":"; json += windowActive ? "true" : "false";
   json += ",\"replayOk\":"; json += String((unsigned long)eapNrReplayOk);
   json += ",\"replayFail\":"; json += String((unsigned long)eapNrReplayFail);

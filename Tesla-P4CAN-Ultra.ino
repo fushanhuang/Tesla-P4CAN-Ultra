@@ -83,7 +83,7 @@
 // 刷入后可从三处读到完全一致的完整版本串：
 //   1) 启动串口 115200 横幅   2) 面板「关于」页   3) /api/system/stats?section=system
 // 构成：上游基线 + 皇也补丁序号 + 开发者 + 面板语言 + 芯片版本
-//   v3.48.7-Ultra+hy-v18-huangye-zhCN-C5
+//   v3.48.7-Ultra+hy-v19-huangye-zhCN-C5
 // 宏值由编译脚本按变体注入（FW_BUILD_LANG / FW_BUILD_CHIP）；默认值为本地直编兜底。
 // 注意：FW_VERSION 参与 fast-boot NVS blob 的 FNV1a 校验，改串会让旧快照失效一次，
 //       固件会自动重建，属预期安全行为。
@@ -91,7 +91,7 @@
 #define FW_STR_(x) #x
 #define FW_XSTR(x) FW_STR_(x)
 #ifndef FW_PATCH_LEVEL
-#define FW_PATCH_LEVEL hy-v18
+#define FW_PATCH_LEVEL hy-v19
 #endif
 #ifndef FW_DEVELOPER
 #define FW_DEVELOPER huangye
@@ -216,6 +216,11 @@ void setup() {
         if (!allCanReady && !(activeProfileIsYl() && nativeAReady && twaiReady))
           restartP4CanSafely();
         canTwaiResetErrorAlertWindow();
+        // P4CAN-PureEdition v3.29.3 开机抢发：CAN B 已上线，RX 任务 / Wi-Fi /
+        // 其余配置全未启动前，直接用 fast-boot 快照里的缓存 0x331 连发 10 帧，
+        // 抢在车机 MCU 上电读 DAS 配置之前（手套箱 USB 断电冷启动的关键窗口）。
+        (void)eapNrBootPrimeApply(fb.chinaRestore != 0u, fb.eapNrOn != 0u,
+                                  fb.eapFrameValid != 0u, fb.eapFrameLen, fb.eapFrame);
         canInitTime = millis();
         uBootCanReadyUs = (uint32_t)(esp_timer_get_time() - bootStartUs);
         bootCaptureMarkOnce(&bootCapCanInitDoneMs);
@@ -382,6 +387,10 @@ void setup() {
     canInitTime = millis();
     uBootCanReadyUs = (uint32_t)(esp_timer_get_time() - bootStartUs);
     bootCaptureMarkOnce(&bootCapCanInitDoneMs);
+    // 常规冷启动路径同样在 CAN B 上线瞬间抢发（P4CAN-PureEdition eapNrBootPrime）。
+    serviceSettingsLoad();
+    eapNrLoad();
+    (void)eapNrBootPrime();
   }
   if (!recoveryStartCanTasks()) restartP4CanSafely();
   if(xTaskCreatePinnedToCore(gearShiftTask,"autoShift",12288,nullptr,2,nullptr,0)!=pdPASS)restartP4CanSafely();
