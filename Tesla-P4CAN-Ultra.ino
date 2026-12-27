@@ -83,7 +83,7 @@
 // 刷入后可从三处读到完全一致的完整版本串：
 //   1) 启动串口 115200 横幅   2) 面板「关于」页   3) /api/system/stats?section=system
 // 构成：上游基线 + 皇也补丁序号 + 开发者 + 面板语言 + 芯片版本
-//   v3.48.7-Ultra+hy-v19-huangye-zhCN-C5
+//   v3.48.7-Ultra+hy-v20-huangye-zhCN-C5
 // 宏值由编译脚本按变体注入（FW_BUILD_LANG / FW_BUILD_CHIP）；默认值为本地直编兜底。
 // 注意：FW_VERSION 参与 fast-boot NVS blob 的 FNV1a 校验，改串会让旧快照失效一次，
 //       固件会自动重建，属预期安全行为。
@@ -91,7 +91,7 @@
 #define FW_STR_(x) #x
 #define FW_XSTR(x) FW_STR_(x)
 #ifndef FW_PATCH_LEVEL
-#define FW_PATCH_LEVEL hy-v19
+#define FW_PATCH_LEVEL hy-v20
 #endif
 #ifndef FW_DEVELOPER
 #define FW_DEVELOPER huangye
@@ -147,6 +147,8 @@ void setup() {
   Serial.printf("\n[FIRMWARE] %s\n", FW_VERSION);
   Serial.printf("[DEVELOPER] %s | REPO https://github.com/fushanhuang/Tesla-P4CAN-Ultra\n", FW_XSTR(FW_DEVELOPER));
   setCanTxAdministrativeHold(false);
+  // v20 连续启动熔断器：连续 4 次启动都没稳定运行到 20 s，本轮彻底停手不抢发。
+  eapNrFuseBootCheck();
 
   rtcBootCount++;
 #if P4CAN_SERIAL_DIAGNOSTICS
@@ -445,6 +447,7 @@ void setup() {
 }
 
 void loop() {
+  eapNrFuseMarkStable(millis());
   otaFailsafeRebootTick();
   if (!otaInProgress && !canMaintenanceActive()) {
     ultraBoardDiagTick();

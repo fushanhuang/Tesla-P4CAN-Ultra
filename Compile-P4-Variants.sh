@@ -4,7 +4,7 @@
 #   1) FULLFLASH.merged.bin —— 整片一次刷入（USB/串口）
 #   2) .OTA.bin —— 应用分区镜像，供已装车板经面板 POST /update 无线升级（无需拆板）
 # C5 依赖 SparkFun 的 esp_hosted/esp_wifi_remote C5 drop-in 库（已覆盖到 esp32p4-libs/3.3.12）。
-# 固件内部版本串由 -DFW_BUILD_LANG / -DFW_BUILD_CHIP 注入：v3.48.7-Ultra+hy-v18-huangye-zhCN-C5。
+# 固件内部版本串由 -DFW_BUILD_LANG / -DFW_BUILD_CHIP 注入：v3.48.7-Ultra+hy-v20-huangye-zhCN-C5。
 # 交付文件名同步带完整版本号（含补丁号 hy-vNN），升级前后一眼可辨。
 # 用法：cd Tesla-P4CAN-Ultra && bash build_check/compile_all.sh
 set -u
@@ -66,7 +66,7 @@ missing=[k for k in need if k not in data]
 print('zh UI markers:', 'OK' if not missing else 'MISSING '+','.join(missing))
 sys.exit(1 if missing else 0)
 " || rc_all=1
-  build postv3-zh-c5 "$ZHSKETCH" "Tesla-P4CAN-Ultra-v3.48.7-Ultra+hy-v18-huangye-zhCN-C5" C5 || rc_all=1
+  build postv3-zh-c5 "$ZHSKETCH" "Tesla-P4CAN-Ultra-v3.48.7-Ultra+hy-v20-huangye-zhCN-C5" C5 || rc_all=1
 fi
 
 echo "=== FINAL listing ==="

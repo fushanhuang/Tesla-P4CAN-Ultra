@@ -4,7 +4,7 @@
 
 - 仓库：`https://github.com/fushanhuang/Tesla-P4CAN-Ultra`
 - 上游基线：`v3.48.7-Ultra`（2026-12-24），基于 `P4can-universal-unlock`（GPL-3.0）深度强化
-- 当前版本：`v3.48.7-Ultra+hy-v19-huangye-zhCN-C5`
+- 当前版本：`v3.48.7-Ultra+hy-v20-huangye-zhCN-C5`
 
 ## 硬件与接线
 
@@ -20,7 +20,7 @@
 
 ## 已实现功能
 
-- EAP 免重启（上游 v3.48.0 / v3.48.5 + v18 上电加固 + v19 移植 P4CAN-PureEdition 开机抢发）：根治非递归互斥锁重入导致的 `epoch=0` 静默拒发；P 挡部分唤醒不再阻塞 `0x331` 回显；休眠 ≥6 s 后须 2.5 s 内连续 ≥2 帧原厂 `0x331` 确认真唤醒，阻断休眠体检单帧唤醒；v18 修复冷上电首帧 RX 无法触发补发的延迟、盲发窗口对齐社区 60 s、冷启动期 `0x331` 最高发送优先级与 50 ms 高频重放；v19 移植 `ldchenzee/P4CAN-PureEdition v3.29.3` 的 `eapNrBootPrime()`——CAN B 上线瞬间不等 RX/Wi-Fi/其余配置，直接用 fast-boot 快照或 NVS 缓存连发 10 帧 `0x331`，专治手套箱 USB 断电→再上电瞬间的 T 标重启；`/api/service-mode/stats` 提供 `gate/gateName/bootPrimeFrames` 诊断
+- EAP 免重启（上游 v3.48.0 / v3.48.5 + v18 上电加固 + v19 移植 P4CAN-PureEdition 开机抢发）：根治非递归互斥锁重入导致的 `epoch=0` 静默拒发；P 挡部分唤醒不再阻塞 `0x331` 回显；休眠 ≥6 s 后须 2.5 s 内连续 ≥2 帧原厂 `0x331` 确认真唤醒，阻断休眠体检单帧唤醒；v18 修复冷上电首帧 RX 无法触发补发的延迟、盲发窗口对齐社区 60 s、冷启动期 `0x331` 最高发送优先级与 50 ms 高频重放；v19 移植 `ldchenzee/P4CAN-PureEdition v3.29.3` 的 `eapNrBootPrime()`——CAN B 上线瞬间不等 RX/Wi-Fi/其余配置，直接用 fast-boot 快照或 NVS 缓存连发 10 帧 `0x331`，专治手套箱 USB 断电→再上电瞬间的 T 标重启；v20 移植 `IlikePeace/p4can-universal-noreboot`（`tlssc_norestart.h`）的三条重开窗路径——recovery epoch 变化、总线静默 >30 s 后恢复、`0x331` 静默 >15 s 后恢复（车机单独重启），重开窗后 3 s 盲窗保持 + 50 ms 高频覆盖车机重启后的读配置；单窗口 600 帧硬上限；并加入 `baicyber/P4can-Pure` 式连续启动熔断器（连续 4 次启动未稳定运行 20 s 本轮停手）。**只在车辆总线已有真实流量（车已醒）时补发，从不主动发唤醒帧，不触碰空调/车身其它报文**；`/api/service-mode/stats` 提供 `gate/gateName/bootPrimeFrames/wakeRearms/rearms/fuseTripped/maxFrames` 诊断
 - 首页「常用功能」紧凑网格排版：取消纵向均匀拉伸，默认 16 项，编辑上限 32 项，超出区域可滚动
 - NAG 扭矩免打扰：AP 激活即生效，去掉上游 15 秒启动硬延迟（v12），并保留上游 v3.48.7 自动变道期暂停防退出 AP
 - 后排安全带提醒屏蔽：`0x3C2 mux0` 占用位 CAN 本地注入（v09），离车泊入激活时自动让位
